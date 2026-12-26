@@ -1,0 +1,97 @@
+# F.Audio KS01 Reverse Engineering & Bare-Metal Firmware Research
+
+Independent reverse engineering, root-cause bug analysis, Linux read-only QSPI NOR tooling, and experimental bare-metal firmware research for the **F.Audio KS01** portable USB-C DAC/Amp (`MIMXRT1052` Cortex-M7 + `ES9038Q2M` + `SSD1306` 128×16 OLED).
+
+> **EXPERIMENTAL RESEARCH — READ THIS BEFORE FLASHING ANYTHING**
+> - **Tested on a single unit only:** F.Audio KS01 running stock **V24 (synchronized volume)** with a **Puya P25Q20H** 256 KB QSPI NOR flash (`MfgID=0x85`, `DevID=0x11`).
+> - **No external recovery button:** The KS01 enters NXP ADFU (`1fc9:0130`) via a software USB command from running firmware. A mid-erase USB disconnect or an untested hardware revision can leave the unit unable to enumerate over USB, requiring opening the sealed chassis to recover via QSPI/boot pads.
+> - **No vendor firmware included:** This repository contains **zero bytes of F.Audio stock firmware** and no copyrighted artwork. Patch verification relies strictly on FNV-1a-32 hashes of your own dumped V24(sync) backup.
+> - **Built-in safety locks:** `ks01_patch_flash` defaults to **DRY-RUN** on all mutating commands unless `--yes-flash` is passed, hard-blocks boot (`0x000000`–`0x007FFF`) and USB/ADFU (`0x012000`–`0x01AFFF`) sectors, rejects any non-V24(sync) backup, and aborts on any QSPI NOR IC other than Puya `0x85`/`0x11`.
+> - **Provided AS-IS under MIT with no warranty and no support for bricked units.**
+
+---
+
+## Summary of Stock Bugs Found & Fixed
+
+Detailed technical notes, memory maps, and binary specifications live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+1. **Randomized L/R Channel Swap (Stage 2):**
+   - `FLEXIO2` Timer 0 (`BCLK`) was configured with inverted pin polarity (`PINPOL=0`), and same-rate stream restarts jumped past the clean FlexIO2 reset path (`0x00F57E`).
+   - Fix: set `PINPOL=1` (`0x00D0F8`) and restore the clean FlexIO2 reset branch (`0x00F57E`).
+2. **Android UAC2 Clock Desync & Underrun Cold-Restarts (Stage 1):**
+   - UAC2 DMA wrap comparison used unsigned `<=` (`bls`) instead of `<` (`blo`) at `0x01158C` & `0x0116D8`, causing spurious wrap spikes; SOF feedback averaging was 1 Hz (`8000` SOFs) with ±1 tick step; pre-buffer was hardcoded to `1 ms` (`8` microframes).
+   - Fix: `bls`→`blo`, 4 Hz SOF window (`2000`), ±3 feedback step (`±250 ppm` @ 48 kHz), and configurable `4–16 ms` pre-buffer.
+3. **Coarse 1 dB Volume Steps & Harsh Defaults (Stage 3):**
+   - `vol_convert` (`0x00ABA8`) and `ess_set_vol` (`0x00B73A`) threw away the ES9038Q2M's native `0.5 dB` resolution (`<< 1`), defaulted to `-64 dB`, left OLED contrast at `100%` (`0xFF`) for 40 s, and didn't clear ES9038Q2M `Reg 2` automute bits.
+   - Fix: native `0.5 dB` UAC2 range (`-127.5 dB..0.0 dB`), `-32.0 dB` safe IEM boot default, `15 ms` USB volume sync debounce, `44%` / `15 s` OLED default, and `Reg 2` automute guard.
+4. **Custom Button Controller & Persistent Wear-Leveled Settings Menu (Stages 4–6):**
+   - Adds Play/Pause (`Vol+`↔`Vol-` alt-tap) and Next/Prev (`2×` tap) HID controls, plus a persistent 2-button OLED settings menu backed by a 256-slot append-only FNV-1a-verified NOR log at `0x03E000` (`KS06`): Hard Volume Ceiling Cap (`OFF`/`-12`/`-20`/`-28 dB`), all 7 ES9038Q2M digital filters, 4 DPLL bandwidths, live `4–16 ms` pre-buffer, OLED brightness/sleep, hardware `RBIT` 180° flip, and session-only HW mute.
+5. **Resident Self-Verifying OLED Studio Pro Engine (Stage 7.5):**
+   - Loads a `10.5 KB` FNV-1a-verified Cortex-M7 Thumb-2 engine (`OUI1`, `0x01B000`–`0x01DFFF`) into free upper ITCM (`0x0001B000`+) with clean automatic fallback to Stage 6 on checksum failure.
+   - Adds ES9038Q2M silicon THD compensation (`Reg 13`, `22–25`), cap-safe L/R balance (`Reg 15/16`), USB-guarded standalone IEM test signals (`440/660 Hz L/R ID`, `1 kHz`, `40–16 kHz` sweep @ `-18 dBFS`), live hardware `DIAG` theme & 3-page I2C register inspector (`Reg 64` lock/format), 6 live OLED themes, 12-splash `SPG2` gallery (`0x01E000`–`0x029FFF`), 3 dim 60-frame `CIN1` cinemagraphs (`0x02A000`–`0x035FFF`), and a 128-slot `OVS1` visual/audio log + 2,048-boot counter at `0x03C000`, leaving **24 KB** (`0x036000`–`0x03BFFF`) free.
+
+---
+
+## Repository Layout
+
+| Path | Description |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Hardware BOM, 64-sector QSPI map, ADFU/SDP protocol, bug root causes, and binary specs |
+| [tools/ks01_qspi_dump.c](tools/ks01_qspi_dump.c) | Read-only 256 KB QSPI NOR dumper over RAM-only ADFU (`1fc9:0130`) |
+| [tools/ks01_patch_flash.c](tools/ks01_patch_flash.c) | Surgical sector patcher, verifier, and space auditor (dry-run by default) |
+| [tools/ks01_stage_blobs.h](tools/ks01_stage_blobs.h) | Original Capstone-verified Thumb-2 patch blobs + FNV-1a-32 pre-flight hashes |
+| [tools/xmos_dfu_dump.c](tools/xmos_dfu_dump.c) | Diagnostic DFU probe from initial USB reverse engineering |
+| [tools/gen_demo_pack.py](tools/gen_demo_pack.py) | Procedural generator for original open-source `SPL1` / `SPG2` / `CIN1` demo packs |
+| [firmware/ks01_stage6.c](firmware/ks01_stage6.c) | Stage 6 bare-metal C source (settings menu, NOR `KS06`, volume cap, `SPL1` renderer) |
+| [firmware/ks01_stage7_loader.c](firmware/ks01_stage7_loader.c) | Stage 7 minimal ITCM `OUI1` loader & fallback hook (`0x008000`, `0x00C000`) |
+| [firmware/ks01_oled_studio.c](firmware/ks01_oled_studio.c) | Stage 7.5 resident OLED Studio Pro engine (`OUI1` @ `0x0001B000`) |
+| [firmware/build_stage6.py](firmware/build_stage6.py), [firmware/build_oled_studio.py](firmware/build_oled_studio.py) | Clang Thumb-2 linkers & Capstone instruction/relocation auditors |
+| [tests/sim_stage6.c](tests/sim_stage6.c) | Native host simulator for Stage 6 FSM, volume cap, RBIT flip, and NOR wear-leveling |
+| [tests/test_stage6_flasher.c](tests/test_stage6_flasher.c) | Offline flasher allowlist, recognizer, hash lock, and pack validator tests |
+| [tests/test_oled_studio_unicorn.py](tests/test_oled_studio_unicorn.py) | Full Cortex-M7 Unicorn hardware emulation suite (5 suites, stack-depth audited) |
+| [tests/audit_qspi_dump.c](tests/audit_qspi_dump.c) | Offline read-only 64-sector dump integrity auditor |
+
+---
+
+## Building & Safe Read-Only Usage
+
+### Dependencies
+- **Host tools:** `gcc`/`cc`, `libusb-1.0` (`pkg-config`)
+- **Firmware rebuild & tests (optional):** `clang` (ARM Thumb-2 target), Python 3 with `capstone`, `unicorn`, `numpy`, `Pillow`
+
+### Build Host Tools
+```bash
+make
+```
+
+### 1. Dump Your Own Stock QSPI NOR Backup (Read-Only)
+```bash
+sudo ./build/ks01_qspi_dump ks01_qspi_backup.bin
+```
+Keep this 256 KB dump permanently archived. Note that bytes `0x002800`–`0x00280F` contain a 16-byte per-unit factory blob; the invariant stock V24(sync) code region (`0x003000`–`0x01AFFF`) has FNV-1a-32 `0x70c047ce`.
+
+### 2. Inspect Device State (Read-Only)
+```bash
+sudo ./build/ks01_patch_flash --verify ks01_qspi_backup.bin
+```
+
+### 3. Rebuild Firmware & Run Offline Verification Suites
+```bash
+make firmware
+make test
+```
+With your stock V24(sync) backup present, `make test` runs:
+1. Native Stage 6 FSM + NOR wear-leveling simulator (`sim_stage6`)
+2. Exhaustive flasher allowlist, recognizer, Puya ID gate, and pack validator suite (`test_stage6_flasher`)
+3. CLI dry-run guard verification
+4. Full Cortex-M7 Unicorn emulation across all 5 OLED Studio Pro suites (`test_oled_studio_unicorn.py`)
+5. Offline 64-sector integrity audit (`audit_qspi_dump`) if a current dump is present
+
+### 4. Flashing (Only After Dry-Run & Verification)
+Any mutating mode runs in **dry-run** by default:
+```bash
+./build/ks01_patch_flash --stage1 ks01_qspi_backup.bin            # Dry-run only
+sudo ./build/ks01_patch_flash --stage1 ks01_qspi_backup.bin --yes-flash
+sudo ./build/ks01_patch_flash --oled-studio build/ks01_oled_studio_demo.bin ks01_qspi_backup.bin --yes-flash
+sudo ./build/ks01_patch_flash --restore ks01_qspi_backup.bin --yes-flash
+```

@@ -1,0 +1,26 @@
+# Local personal backups, vendor archives, captures, and custom packs (NEVER commit!)
+local/
+
+# Build & test outputs
+build/
+*.o
+*.elf
+*.bin
+*.png
+
+# Archives & third-party media
+*.zip
+*.tar.gz
+*.webm
+*.mp4
+*.gif
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*~
