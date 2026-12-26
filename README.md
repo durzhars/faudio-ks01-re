@@ -32,17 +32,32 @@ Detailed technical notes, memory maps, and binary specifications live in [docs/A
 
 ---
 
+## Where Each Stage Lives (Stages 1–7.5)
+
+| Stage | Scope | Source Location |
+|---|---|---|
+| **Stage 1** | UAC2 DMA wrap fix (`bls`→`blo`), 4 Hz SOF feedback, ±3 step, 4–16 ms pre-buffer | [tools/ks01_patch_flash.c](tools/ks01_patch_flash.c#L125-L137) (`PATCHES_CLOCK_V1`, `0x008F1A`) |
+| **Stage 2** | `FLEXIO2` Timer 0 `BCLK PINPOL=1` + clean same-rate FlexIO2 reset (L/R swap fix) | [tools/ks01_patch_flash.c](tools/ks01_patch_flash.c#L151-L177) (`PATCHES_SWAP_V1`, `PATCHES_PINPOL`) |
+| **Stage 3** | Native `0.5 dB` volume, `-32 dB` boot default, `15 ms` sync, `44%`/15 s OLED, `Reg 2` automute guard | [tools/ks01_patch_flash.c](tools/ks01_patch_flash.c#L139-L248) (`PATCHES_*_STAGE3`) |
+| **Stage 4** | Custom 2-button HID controller (Alt-Tap Play/Pause, 2× tap Next/Prev) | [firmware/legacy/ks01_stage4_buttons.c](firmware/legacy/ks01_stage4_buttons.c) *(superseded by Stage 6)* |
+| **Stage 5** | Combined OLED screen (rate + dB + 2 px volume bar + gesture popups) | [firmware/legacy/ks01_stage5_buttons.c](firmware/legacy/ks01_stage5_buttons.c), [firmware/legacy/ks01_stage5_oled_ui.c](firmware/legacy/ks01_stage5_oled_ui.c) *(superseded by Stage 6)* |
+| **Stage 6** | Persistent 2-button Settings Menu, NOR `KS06` log, Hard Cap, 7 filters, 4 DPLL BWs, `RBIT` flip, `SPL1` splash | [firmware/ks01_stage6.c](firmware/ks01_stage6.c) + [firmware/build_stage6.py](firmware/build_stage6.py) |
+| **Stage 7.5** | Self-verifying `OUI1` resident ITCM Studio Pro engine (6 themes, 7 savers, `SPG2`/`CIN1`, THD comp, L/R bal, IEM test signals, `DIAG`) | [firmware/ks01_stage7_loader.c](firmware/ks01_stage7_loader.c), [firmware/ks01_oled_studio.c](firmware/ks01_oled_studio.c), [firmware/build_oled_studio.py](firmware/build_oled_studio.py) |
+
+---
+
 ## Repository Layout
 
 | Path | Description |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Hardware BOM, 64-sector QSPI map, ADFU/SDP protocol, bug root causes, and binary specs |
 | [tools/ks01_qspi_dump.c](tools/ks01_qspi_dump.c) | Read-only 256 KB QSPI NOR dumper over RAM-only ADFU (`1fc9:0130`) |
-| [tools/ks01_patch_flash.c](tools/ks01_patch_flash.c) | Surgical sector patcher, verifier, and space auditor (dry-run by default) |
-| [tools/ks01_stage_blobs.h](tools/ks01_stage_blobs.h) | Original Capstone-verified Thumb-2 patch blobs + FNV-1a-32 pre-flight hashes |
+| [tools/ks01_patch_flash.c](tools/ks01_patch_flash.c) | Surgical sector patcher (Stages 1–3 patch tables + Stage 4–7.5 flasher/verifier, dry-run by default) |
+| [tools/ks01_stage_blobs.h](tools/ks01_stage_blobs.h) | Original Capstone-verified Thumb-2 patch blobs (Stages 4–7) + FNV-1a-32 pre-flight hashes |
 | [tools/xmos_dfu_dump.c](tools/xmos_dfu_dump.c) | Diagnostic DFU probe from initial USB reverse engineering |
 | [tools/gen_demo_pack.py](tools/gen_demo_pack.py) | Procedural generator for original open-source `SPL1` / `SPG2` / `CIN1` demo packs |
-| [firmware/ks01_stage6.c](firmware/ks01_stage6.c) | Stage 6 bare-metal C source (settings menu, NOR `KS06`, volume cap, `SPL1` renderer) |
+| [firmware/legacy/](firmware/legacy/) | Standalone Stage 4 & Stage 5 C prototypes (`ks01_stage4_buttons.c`, `ks01_stage5_buttons.c`, `ks01_stage5_oled_ui.c`) |
+| [firmware/ks01_stage6.c](firmware/ks01_stage6.c) | Stage 6 bare-metal C source (unified Stages 4–6: buttons, OLED UI, menu, NOR `KS06`, volume cap, `SPL1` renderer) |
 | [firmware/ks01_stage7_loader.c](firmware/ks01_stage7_loader.c) | Stage 7 minimal ITCM `OUI1` loader & fallback hook (`0x008000`, `0x00C000`) |
 | [firmware/ks01_oled_studio.c](firmware/ks01_oled_studio.c) | Stage 7.5 resident OLED Studio Pro engine (`OUI1` @ `0x0001B000`) |
 | [firmware/build_stage6.py](firmware/build_stage6.py), [firmware/build_oled_studio.py](firmware/build_oled_studio.py) | Clang Thumb-2 linkers & Capstone instruction/relocation auditors |
