@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
 
     print_ovs_sector_status(&cur[SEC_OVS_ADDR]);
     print_splash_sector_status(&cur[SEC_SPLASH]);
-    print_cfg_sector_status(&cur[SEC_CFG]);
+    print_cfg_sector_status_ex(&cur[SEC_CFG], (a_ui >= 3 || b_bm >= 7));
 
     print_space_summary(om, a_ui, b_bm, c_bap, f_hook, bap_secs, spg_secs + cin_secs, 1u, &cur[SEC_SPLASH], &cur[SEC_CFG]);
 

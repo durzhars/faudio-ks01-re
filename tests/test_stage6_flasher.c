@@ -67,9 +67,9 @@ int main(int argc, char **argv) {
     assert(!identify_sec_008000(buf, backup, NULL, NULL));
     printf("[PASS] 3. Sector 0x008000: all 19 states (incl. Stage 6 v1-v4 + Stage 7 OLED Studio) round-trip + corruption rejected\n");
 
-    /* 4. Sector 0x00a000: all 6 states uniquely round-trip */
+    /* 4. Sector 0x00a000: all 10 states (incl. Stage 6 v2 & v2.1 ZLP/<=37.5% rate-clamp) uniquely round-trip */
     for (int s3 = 0; s3 <= 1; s3++) {
-        for (int ui = 0; ui <= 2; ui++) {
+        for (int ui = 0; ui <= 4; ui++) {
             build_sec_00a000(backup, buf, s3 != 0, ui);
             bool gs3 = false; int gui = -1;
             assert(identify_sec_00a000(buf, backup, &gs3, &gui));
@@ -78,11 +78,11 @@ int main(int argc, char **argv) {
     }
     buf[0xabc] ^= 0x80;
     assert(!identify_sec_00a000(buf, backup, NULL, NULL));
-    printf("[PASS] 4. Sector 0x00a000: all 6 states round-trip uniquely + corruption rejected\n");
+    printf("[PASS] 4. Sector 0x00a000: all 10 states (incl. Stage 6 v2 & v2.1 ZLP/<=37.5%% rate-clamp) round-trip + corruption rejected\n");
 
-    /* 5. Sector 0x00b000: all 14 states (incl. Stage 6 v1/v2/v3/v4) uniquely round-trip */
+    /* 5. Sector 0x00b000: all 18 states (incl. Stage 6 v1-v4 + BUF v2 8-30ms) uniquely round-trip */
     for (int s3 = 0; s3 <= 1; s3++) {
-        for (int bm = 0; bm <= 6; bm++) {
+        for (int bm = 0; bm <= 8; bm++) {
             build_sec_00b000(backup, buf, s3 != 0, bm);
             bool gs3 = false; int gbm = -1;
             assert(identify_sec_00b000(buf, backup, &gs3, &gbm));
@@ -91,7 +91,16 @@ int main(int argc, char **argv) {
     }
     buf[0x73a] ^= 1;
     assert(!identify_sec_00b000(buf, backup, NULL, NULL));
-    printf("[PASS] 5. Sector 0x00b000: all 14 states (incl. Stage 6 v1/v2/v3/v4) round-trip + corruption rejected\n");
+    printf("[PASS] 5. Sector 0x00b000: all 18 states (incl. Stage 6 v1-v4 + 8-30ms BUF v2) round-trip + corruption rejected\n");
+
+    /* 5a. Sector 0x011000: all 7 levels (stock, Stage1 v1/v2/v2.1 x Stage3) uniquely round-trip */
+    for (int lvl = 0; lvl <= 6; lvl++) {
+        build_sector_level(SEC_CLOCK, backup, buf, lvl);
+        assert(identify_sector_level(SEC_CLOCK, buf, backup) == lvl);
+    }
+    buf[0x6c0] ^= 1;
+    assert(identify_sector_level(SEC_CLOCK, buf, backup) == -1);
+    printf("[PASS] 5a. Sector 0x011000: all 7 levels (incl. Stage 1 v2 & v2.1 N=4000 rem-carry) round-trip + corruption rejected\n");
 
     /* 5b. Sector 0x00c000: stock + Stage 6 v4 + Stage 6 v5 + Stage 7 OLED Studio uniquely round-trip */
     for (int m = 0; m <= 3; m++) {
@@ -121,24 +130,30 @@ int main(int argc, char **argv) {
     assert(fp != NULL && fread(preview, 1, QSPI_SIZE, fp) == QSPI_SIZE);
     fclose(fp);
 
-    /* Apply Stage 3/2/4 fixed patches onto preview so full sector memcmp must match 4096/4096 B! */
+    /* Apply Stage 1/2/3/4 fixed patches onto preview so full sector memcmp must match 4096/4096 B! */
     apply_patch_list(SEC_VOLCVT, &preview[SEC_VOLCVT], PATCHES_VOLCVT_STAGE3, sizeof(PATCHES_VOLCVT_STAGE3)/sizeof(patch_t));
     memcpy(&preview[0x00b020], PATCHES_ESS_STAGE3[0].patch, PATCHES_ESS_STAGE3[0].len);
     apply_patch_list(SEC_SWAP, &preview[SEC_SWAP], PATCHES_SWAP_V1, sizeof(PATCHES_SWAP_V1)/sizeof(patch_t));
     apply_patch_list(SEC_SWAP, &preview[SEC_SWAP], PATCHES_SWAP_STAGE3, sizeof(PATCHES_SWAP_STAGE3)/sizeof(patch_t));
     apply_patch_list(SEC_SWAP, &preview[SEC_SWAP], PATCHES_SWAP_STAGE4, sizeof(PATCHES_SWAP_STAGE4)/sizeof(patch_t));
+    apply_patch_list(SEC_CLOCK, &preview[SEC_CLOCK], PATCHES_CLOCK_V1, sizeof(PATCHES_CLOCK_V1)/sizeof(patch_t));
+    apply_patch_list(SEC_CLOCK, &preview[SEC_CLOCK], PATCHES_CLOCK_STAGE3, sizeof(PATCHES_CLOCK_STAGE3)/sizeof(patch_t));
+    apply_patch_list(SEC_CLOCK, &preview[SEC_CLOCK], PATCHES_CLOCK_V21_FIXED, sizeof(PATCHES_CLOCK_V21_FIXED)/sizeof(patch_t));
+    apply_blob_list(SEC_CLOCK, &preview[SEC_CLOCK], PATCHES_CLOCK_V21_BLOBS, sizeof(PATCHES_CLOCK_V21_BLOBS)/sizeof(blob_patch_t));
 
     build_sec_008000(backup, buf, 0, 5);
     assert(memcmp(buf, &preview[SEC_PREBUF], SECTOR_SZ) == 0);
-    build_sec_00a000(backup, buf, true, 2);
+    build_sec_00a000(backup, buf, true, 4);
     assert(memcmp(buf, &preview[SEC_VOLCVT], SECTOR_SZ) == 0);
-    build_sec_00b000(backup, buf, true, 6);
+    build_sec_00b000(backup, buf, true, 8);
     assert(memcmp(buf, &preview[SEC_ESS], SECTOR_SZ) == 0);
     build_sec_00c000(backup, buf, 2);
     assert(memcmp(buf, &preview[SEC_BAP_CODE], SECTOR_SZ) == 0);
     build_sec_00f000(backup, buf, 2, 5);
     assert(memcmp(buf, &preview[SEC_SWAP], SECTOR_SZ) == 0);
-    printf("[PASS] 7. All 5 Stage 6 v5 + BCO1 Loader + Splash sectors match Capstone preview 20480/20480 bytes!\n");
+    build_sector_level(SEC_CLOCK, backup, buf, 6);
+    assert(memcmp(buf, &preview[SEC_CLOCK], SECTOR_SZ) == 0);
+    printf("[PASS] 7. All 6 Stage 1 v2.1 + Stage 6 v5 + Splash sectors match Capstone preview 24576/24576 bytes!\n");
 
     /* 7b. Cross-check Stage 7 OLED Studio 0x008000 & 0x00c000 against Capstone preview binary! */
     static uint8_t prev7[QSPI_SIZE];
@@ -157,8 +172,11 @@ int main(int argc, char **argv) {
     assert(fo != NULL);
     size_t no = fread(oui_pack, 1, sizeof(oui_pack), fo); fclose(fo);
     assert(no == SEC_OUI_PACK_SZ && validate_oled_studio_pack(oui_pack, no));
+    assert(validate_oled_studio_engine(oui_pack, no));
+    assert(validate_oled_studio_engine(oui_pack, SEC_OUI_SECS * SECTOR_SZ));
     oui_pack[512] ^= 0x01;
     assert(!validate_oled_studio_pack(oui_pack, no));
+    assert(!validate_oled_studio_engine(oui_pack, SEC_OUI_SECS * SECTOR_SZ));
     oui_pack[512] ^= 0x01;
     printf("  [Decode valid OUI1]    "); assert(print_bap_sector_status(oui_pack) == 3u);
     printf("  [Decode valid SPG2]    "); assert(print_spg_sector_status(&oui_pack[SEC_OUI_SECS * SECTOR_SZ]) == 12u);

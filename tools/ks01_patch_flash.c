@@ -147,6 +147,29 @@ static const patch_t PATCHES_CLOCK_STAGE3[] = {
       0x011860, 4, {0x4f, 0xf4, 0x80, 0x70}, {0x4f, 0xf0, 0x00, 0x00} },
 };
 
+/* Stage 1 v2 in 0x011000: damped deadbanded wrap-safe fixed-target adjust_cb_v2 (140/144 B) */
+static const blob_patch_t PATCHES_CLOCK_V2[] = {
+    { "Stage 1 v2 adjust_cb_v2 (0x0116b0..0x01173b: fixed rate/DoP target, +-24 deadband, wrap-safe)",
+      0x0116b0, sizeof(STAGE1_ADJUST_CB_V2_PATCH), STAGE1_ADJUST_CB_V2_ORIG_FNV, STAGE1_ADJUST_CB_V2_PATCH },
+};
+
+/* Stage 1 v2.1 in 0x011000: N=4000 (500 ms / 2 Hz) + exact sub-frame remainder carry + rate-scaled adjust_cb_v2.1 */
+static const patch_t PATCHES_CLOCK_V21_FIXED[] = {
+    { "SOF window 8000 -> 4000 (1 Hz -> 2 Hz, 500 ms)",
+      0x01162a, 4, {0xb0, 0xf5, 0xfa, 0x5f}, {0xb0, 0xf5, 0x7a, 0x6f} },
+    { "SOF divisor 8000 -> 4000",
+      0x011674, 4, {0x4f, 0xf4, 0xfa, 0x52}, {0x4f, 0xf4, 0x7a, 0x62} },
+    { "SOF keep carried sub-frame remainder @ 0x01169c (nop x3)",
+      0x01169c, 6, {0x02, 0x99, 0xc1, 0xf8, 0x28, 0x01}, {0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf} },
+};
+
+static const blob_patch_t PATCHES_CLOCK_V21_BLOBS[] = {
+    { "Stage 1 v2.1 SOF exact sub-frame remainder carry (0x011630..0x011663, 52 B)",
+      0x011630, sizeof(STAGE1_SOF_REM_V21_PATCH), STAGE1_SOF_REM_V21_ORIG_FNV, STAGE1_SOF_REM_V21_PATCH },
+    { "Stage 1 v2.1 adjust_cb_v2.1 (0x0116b0..0x01173f: <=37.5% clamp, +-16 deadband, +-2/+-12/24/48)",
+      0x0116b0, sizeof(STAGE1_ADJUST_CB_V21_PATCH), STAGE1_ADJUST_CB_V21_ORIG_FNV, STAGE1_ADJUST_CB_V21_PATCH },
+};
+
 /* Stage 2a (Clean FlexIO2 reset in 0x00f000) */
 static const patch_t PATCHES_SWAP_V1[] = {
     { "Clean FlexIO2 reset on same-rate start (beq #0xf5c2 -> beq #0xf5b6)",
@@ -311,6 +334,28 @@ static const blob_patch_t PATCHES_VOLCVT_STAGE6[] = {
       0x00abb4, sizeof(STAGE6_PREBUF_00A_PATCH), STAGE6_PREBUF_00A_ORIG_FNV, STAGE6_PREBUF_00A_PATCH },
     { "Stage 6 Cave 00A (0x00acd0..0x00ae57: OLED renderer w/ RBIT 180-deg flip)",
       0x00acd0, sizeof(STAGE6_CAVE_00A_PATCH), STAGE6_CAVE_00A_ORIG_FNV, STAGE6_CAVE_00A_PATCH },
+    { "Stage 6 Cave AF (0x00af88..0x00aff7: oled_apply_hw + put_db)",
+      0x00af88, sizeof(STAGE6_CAVE_AF_PATCH), STAGE6_CAVE_AF_ORIG_FNV, STAGE6_CAVE_AF_PATCH },
+};
+
+static const blob_patch_t PATCHES_VOLCVT_STAGE6_V2[] = {
+    { "Stage 6 v2 prebuf_cmp_stub_v2 (0x00abb4..0x00abdf: ZLP guard + rate-aware clamp)",
+      0x00abb4, sizeof(STAGE6_PREBUF_V2_00A_PATCH), STAGE6_PREBUF_V2_00A_ORIG_FNV, STAGE6_PREBUF_V2_00A_PATCH },
+    { "Stage 6 Cave 00A (0x00acd0..0x00ae57: OLED renderer w/ RBIT 180-deg flip)",
+      0x00acd0, sizeof(STAGE6_CAVE_00A_PATCH), STAGE6_CAVE_00A_ORIG_FNV, STAGE6_CAVE_00A_PATCH },
+    { "Stage 6 v2 prebuf_hi_clamp (0x00ae58..0x00ae69: 176.4/192k<=12ms, 352.8k+<=4ms)",
+      0x00ae58, sizeof(STAGE6_PREBUF_HI_00A_PATCH), STAGE6_PREBUF_HI_00A_ORIG_FNV, STAGE6_PREBUF_HI_00A_PATCH },
+    { "Stage 6 Cave AF (0x00af88..0x00aff7: oled_apply_hw + put_db)",
+      0x00af88, sizeof(STAGE6_CAVE_AF_PATCH), STAGE6_CAVE_AF_ORIG_FNV, STAGE6_CAVE_AF_PATCH },
+};
+
+static const blob_patch_t PATCHES_VOLCVT_STAGE6_V21[] = {
+    { "Stage 6 v2.1 prebuf_cmp_stub_v2.1 (0x00abb4..0x00abdf: ZLP guard + <=37.5% rate clamp)",
+      0x00abb4, sizeof(STAGE6_PREBUF_V21_00A_PATCH), STAGE6_PREBUF_V21_00A_ORIG_FNV, STAGE6_PREBUF_V21_00A_PATCH },
+    { "Stage 6 Cave 00A (0x00acd0..0x00ae57: OLED renderer w/ RBIT 180-deg flip)",
+      0x00acd0, sizeof(STAGE6_CAVE_00A_PATCH), STAGE6_CAVE_00A_ORIG_FNV, STAGE6_CAVE_00A_PATCH },
+    { "Stage 6 v2.1 prebuf_hi_v2.1 (0x00ae58..0x00ae6f: 96k<=16ms, 192k<=8ms, 384k+<=4ms)",
+      0x00ae58, sizeof(STAGE6_PREBUF_HI_V21_00A_PATCH), STAGE6_PREBUF_HI_V21_00A_ORIG_FNV, STAGE6_PREBUF_HI_V21_00A_PATCH },
     { "Stage 6 Cave AF (0x00af88..0x00aff7: oled_apply_hw + put_db)",
       0x00af88, sizeof(STAGE6_CAVE_AF_PATCH), STAGE6_CAVE_AF_ORIG_FNV, STAGE6_CAVE_AF_PATCH },
 };
@@ -700,10 +745,15 @@ static bool load_and_validate_backup(const char *path, uint8_t backup[QSPI_SIZE]
         !verify_blob_list_in_backup(backup,  PATCHES_OLED_STAGE5,   sizeof(PATCHES_OLED_STAGE5)/sizeof(blob_patch_t)) ||
         !verify_blob_list_in_backup(backup,  PATCHES_VOLCVT_STAGE5, sizeof(PATCHES_VOLCVT_STAGE5)/sizeof(blob_patch_t)) ||
         !verify_patch_list_in_backup(backup, PATCHES_SWAP_STAGE4,   sizeof(PATCHES_SWAP_STAGE4)/sizeof(patch_t)) ||
-        !verify_blob_list_in_backup(backup,  PATCHES_OLED_STAGE6,   sizeof(PATCHES_OLED_STAGE6)/sizeof(blob_patch_t)) ||
-        !verify_blob_list_in_backup(backup,  PATCHES_OLED_STAGE7,   sizeof(PATCHES_OLED_STAGE7)/sizeof(blob_patch_t)) ||
-        !verify_blob_list_in_backup(backup,  PATCHES_VOLCVT_STAGE6, sizeof(PATCHES_VOLCVT_STAGE6)/sizeof(blob_patch_t)) ||
-        !verify_blob_list_in_backup(backup,  PATCHES_ESS_STAGE6,    sizeof(PATCHES_ESS_STAGE6)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_OLED_STAGE6,      sizeof(PATCHES_OLED_STAGE6)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_OLED_STAGE7,      sizeof(PATCHES_OLED_STAGE7)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_VOLCVT_STAGE6,    sizeof(PATCHES_VOLCVT_STAGE6)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_VOLCVT_STAGE6_V2, sizeof(PATCHES_VOLCVT_STAGE6_V2)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_VOLCVT_STAGE6_V21,sizeof(PATCHES_VOLCVT_STAGE6_V21)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_CLOCK_V2,         sizeof(PATCHES_CLOCK_V2)/sizeof(blob_patch_t)) ||
+        !verify_patch_list_in_backup(backup, PATCHES_CLOCK_V21_FIXED,  sizeof(PATCHES_CLOCK_V21_FIXED)/sizeof(patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_CLOCK_V21_BLOBS,  sizeof(PATCHES_CLOCK_V21_BLOBS)/sizeof(blob_patch_t)) ||
+        !verify_blob_list_in_backup(backup,  PATCHES_ESS_STAGE6,       sizeof(PATCHES_ESS_STAGE6)/sizeof(blob_patch_t)) ||
         !verify_blob_list_in_backup(backup,  PATCHES_BAP_STAGE6_V4, sizeof(PATCHES_BAP_STAGE6_V4)/sizeof(blob_patch_t)) ||
         !verify_blob_list_in_backup(backup,  PATCHES_BAP_STAGE6,    sizeof(PATCHES_BAP_STAGE6)/sizeof(blob_patch_t)) ||
         !verify_blob_list_in_backup(backup,  PATCHES_OUI_STAGE7,    sizeof(PATCHES_OUI_STAGE7)/sizeof(blob_patch_t)) ||
@@ -799,6 +849,8 @@ static const char *btn_mode_str(int bm) {
         case 4:  return "Stage6 v2 (Persistent Menu 0.5s-exit)";
         case 5:  return "Stage6 v3 (Persistent Menu 1.5s-exit)";
         case 6:  return "Stage6 v4 (10-item Menu+Bad Apple!!)";
+        case 7:  return "Stage6 v3+BUFv2 (9-item Menu, 8-30ms BUF)";
+        case 8:  return "Stage6 v4+BUFv2 (10-item Menu, 8-30ms BUF)";
         default: return "?";
     }
 }
@@ -815,7 +867,8 @@ static const char *uframes_str(uint8_t uf) {
     }
 }
 
-/* Generic 3-level sector builder: level 0 = stock, 1 = Stage 1/2, 2 = Stage 1/2 + Stage 3 */
+/* Generic sector builder: level 0 = stock, 1 = Stage 1/2, 2 = Stage 1/2 + Stage 3,
+ * plus SEC_CLOCK levels 3/4 = Stage 1 v2 (+S3) and 5/6 = Stage 1 v2.1 (+S3) */
 static void build_sector_level(uint32_t sec_addr, const uint8_t backup[QSPI_SIZE],
                                uint8_t out[SECTOR_SZ], int level) {
     memcpy(out, &backup[sec_addr], SECTOR_SZ);
@@ -824,8 +877,14 @@ static void build_sector_level(uint32_t sec_addr, const uint8_t backup[QSPI_SIZE
     switch (sec_addr) {
         case SEC_CLOCK:
             apply_patch_list(sec_addr, out, PATCHES_CLOCK_V1, sizeof(PATCHES_CLOCK_V1)/sizeof(patch_t));
-            if (level >= 2)
+            if (level == 2 || level == 4 || level == 6)
                 apply_patch_list(sec_addr, out, PATCHES_CLOCK_STAGE3, sizeof(PATCHES_CLOCK_STAGE3)/sizeof(patch_t));
+            if (level == 3 || level == 4) {
+                apply_blob_list(sec_addr, out, PATCHES_CLOCK_V2, sizeof(PATCHES_CLOCK_V2)/sizeof(blob_patch_t));
+            } else if (level >= 5) {
+                apply_patch_list(sec_addr, out, PATCHES_CLOCK_V21_FIXED, sizeof(PATCHES_CLOCK_V21_FIXED)/sizeof(patch_t));
+                apply_blob_list(sec_addr, out, PATCHES_CLOCK_V21_BLOBS, sizeof(PATCHES_CLOCK_V21_BLOBS)/sizeof(blob_patch_t));
+            }
             break;
         case SEC_SWAP:
             apply_patch_list(sec_addr, out, PATCHES_SWAP_V1, sizeof(PATCHES_SWAP_V1)/sizeof(patch_t));
@@ -848,11 +907,12 @@ static void build_sector_level(uint32_t sec_addr, const uint8_t backup[QSPI_SIZE
     }
 }
 
-/* Returns 0 (stock), 1 (Stage 1/2), 2 (Stage 3), or -1 (unknown) */
+/* Returns 0 (stock), 1 (Stage 1/2), 2 (Stage 3), 3/4 (Stage 1 v2 +S3), 5/6 (Stage 1 v2.1 +S3), or -1 */
 static int identify_sector_level(uint32_t sec_addr, const uint8_t live[SECTOR_SZ],
                                  const uint8_t backup[QSPI_SIZE]) {
     uint8_t cand[SECTOR_SZ];
-    for (int lvl = 0; lvl <= 2; lvl++) {
+    int max_lvl = (sec_addr == SEC_CLOCK) ? 6 : 2;
+    for (int lvl = 0; lvl <= max_lvl; lvl++) {
         build_sector_level(sec_addr, backup, cand, lvl);
         if (memcmp(live, cand, SECTOR_SZ) == 0) return lvl;
     }
@@ -864,6 +924,10 @@ static const char *level_label(int lvl) {
         case 0:  return "STOCK";
         case 1:  return "PATCHED (Stage 1/2)";
         case 2:  return "PATCHED (Stage 1/2 + Stage 3)";
+        case 3:  return "PATCHED (Stage 1 v2: deadband/wrap-safe)";
+        case 4:  return "PATCHED (Stage 1 v2 + Stage 3)";
+        case 5:  return "PATCHED (Stage 1 v2.1: N=4000 rem-carry + rate-scaled)";
+        case 6:  return "PATCHED (Stage 1 v2.1 + Stage 3)";
         default: return "UNKNOWN/MODIFIED!";
     }
 }
@@ -925,7 +989,7 @@ static int update_sec_008000(libusb_device_handle *h, const uint8_t backup[QSPI_
     return -1;
 }
 
-/* Orthogonal builders/recognizers for 0x00a000 (Stage 3 vol_convert x ui_mode 0=none/1=Stage5/2=Stage6) */
+/* Orthogonal builders/recognizers for 0x00a000 (Stage 3 vol_convert x ui_mode 0..4) */
 static void build_sec_00a000(const uint8_t backup[QSPI_SIZE], uint8_t out[SECTOR_SZ],
                              bool stage3, int ui_mode) {
     memcpy(out, &backup[SEC_VOLCVT], SECTOR_SZ);
@@ -939,6 +1003,12 @@ static void build_sec_00a000(const uint8_t backup[QSPI_SIZE], uint8_t out[SECTOR
     } else if (ui_mode == 2) {
         apply_blob_list(SEC_VOLCVT, out, PATCHES_VOLCVT_STAGE6,
                         sizeof(PATCHES_VOLCVT_STAGE6) / sizeof(blob_patch_t));
+    } else if (ui_mode == 3) {
+        apply_blob_list(SEC_VOLCVT, out, PATCHES_VOLCVT_STAGE6_V2,
+                        sizeof(PATCHES_VOLCVT_STAGE6_V2) / sizeof(blob_patch_t));
+    } else if (ui_mode == 4) {
+        apply_blob_list(SEC_VOLCVT, out, PATCHES_VOLCVT_STAGE6_V21,
+                        sizeof(PATCHES_VOLCVT_STAGE6_V21) / sizeof(blob_patch_t));
     }
 }
 
@@ -946,7 +1016,7 @@ static bool identify_sec_00a000(const uint8_t live[SECTOR_SZ], const uint8_t bac
                                 bool *s3_out, int *ui_out) {
     uint8_t cand[SECTOR_SZ];
     for (int s3 = 0; s3 <= 1; s3++) {
-        for (int ui = 0; ui <= 2; ui++) {
+        for (int ui = 0; ui <= 4; ui++) {
             build_sec_00a000(backup, cand, s3 != 0, ui);
             if (memcmp(live, cand, SECTOR_SZ) == 0) {
                 if (s3_out) *s3_out = (s3 != 0);
@@ -963,6 +1033,8 @@ static const char *a000_ui_str(int ui) {
         case 0:  return "none";
         case 1:  return "Stage5";
         case 2:  return "Stage6 (OLED+RBIT+Prebuf)";
+        case 3:  return "Stage6 v2 (OLED+RBIT+ZLP/RateClamp Prebuf)";
+        case 4:  return "Stage6 v2.1 (OLED+RBIT+ZLP/<=37.5% RateClamp Prebuf)";
         default: return "?";
     }
 }
@@ -1016,7 +1088,15 @@ static int update_sec_00a000(libusb_device_handle *h, const uint8_t backup[QSPI_
     return -1;
 }
 
-/* Orthogonal builders/recognizers for 0x00b000 (Stage 3 x btn_mode 0..6) */
+/* Mobile-safe BUF v2 overlay (8/16/24/30 ms) at pinned RT.buf (0x00b3ec) & MENU_VALS (0x00b652) */
+static void apply_ess_buf_v2(uint8_t out[SECTOR_SZ]) {
+    static const uint8_t BUF_V2_UF[4]   = { 0x40u, 0x80u, 0xc0u, 0xf0u };
+    static const char    BUF_V2_STR[25] = "8ms   16ms  24ms  30ms  ";
+    memcpy(&out[0x00b3ecu - SEC_ESS], BUF_V2_UF, 4u);
+    memcpy(&out[0x00b652u - SEC_ESS], BUF_V2_STR, 24u);
+}
+
+/* Orthogonal builders/recognizers for 0x00b000 (Stage 3 x btn_mode 0..8) */
 static void build_sec_00b000(const uint8_t backup[QSPI_SIZE], uint8_t out[SECTOR_SZ],
                              bool stage3, int btn_mode) {
     memcpy(out, &backup[SEC_ESS], SECTOR_SZ);
@@ -1036,12 +1116,14 @@ static void build_sec_00b000(const uint8_t backup[QSPI_SIZE], uint8_t out[SECTOR
     } else if (btn_mode == 4) {
         apply_blob_list(SEC_ESS, out, PATCHES_ESS_STAGE6_V2,
                         sizeof(PATCHES_ESS_STAGE6_V2) / sizeof(blob_patch_t));
-    } else if (btn_mode == 5) {
+    } else if (btn_mode == 5 || btn_mode == 7) {
         apply_blob_list(SEC_ESS, out, PATCHES_ESS_STAGE6_V3,
                         sizeof(PATCHES_ESS_STAGE6_V3) / sizeof(blob_patch_t));
-    } else if (btn_mode == 6) {
+        if (btn_mode == 7) apply_ess_buf_v2(out);
+    } else if (btn_mode == 6 || btn_mode == 8) {
         apply_blob_list(SEC_ESS, out, PATCHES_ESS_STAGE6,
                         sizeof(PATCHES_ESS_STAGE6) / sizeof(blob_patch_t));
+        if (btn_mode == 8) apply_ess_buf_v2(out);
     }
 }
 
@@ -1049,7 +1131,7 @@ static bool identify_sec_00b000(const uint8_t live[SECTOR_SZ], const uint8_t bac
                                 bool *s3_out, int *btn_mode_out) {
     uint8_t cand[SECTOR_SZ];
     for (int s3 = 0; s3 <= 1; s3++) {
-        for (int bm = 0; bm <= 6; bm++) {
+        for (int bm = 0; bm <= 8; bm++) {
             build_sec_00b000(backup, cand, s3 != 0, bm);
             if (memcmp(live, cand, SECTOR_SZ) == 0) {
                 if (s3_out) *s3_out = (s3 != 0);
@@ -1381,14 +1463,16 @@ static int run_selftest(libusb_device_handle *h) {
     return 0;
 }
 
-static void print_cfg_sector_status(const uint8_t sec[SECTOR_SZ]) {
-    static const char *CAP_S[] = { "OFF", "-12dB", "-20dB", "-28dB" };
-    static const char *FLT_S[] = { "APOD", "FSTLIN", "SLWLIN", "FSTMIN", "SLWMIN", "HYBRID", "BRICK" };
-    static const char *DPL_S[] = { "LOW 3", "MED 5", "HI 10", "MAX 15" };
-    static const char *BUF_S[] = { "4ms", "8ms", "12ms", "16ms" };
-    static const char *BRT_S[] = { "20%", "44%", "75%", "100%" };
-    static const char *SLP_S[] = { "5s", "15s", "30s", "60s", "ALWAYS" };
-    static const char *ROT_S[] = { "NORMAL", "FLIP" };
+static void print_cfg_sector_status_ex(const uint8_t sec[SECTOR_SZ], bool buf_v2) {
+    static const char *CAP_S[]   = { "OFF", "-12dB", "-20dB", "-28dB" };
+    static const char *FLT_S[]   = { "APOD", "FSTLIN", "SLWLIN", "FSTMIN", "SLWMIN", "HYBRID", "BRICK" };
+    static const char *DPL_S[]   = { "LOW 3", "MED 5", "HI 10", "MAX 15" };
+    static const char *BUF_S1[]  = { "4ms", "8ms", "12ms", "16ms" };
+    static const char *BUF_S2[]  = { "8ms", "16ms", "24ms", "30ms" };
+    static const char *BRT_S[]   = { "20%", "44%", "75%", "100%" };
+    static const char *SLP_S[]   = { "5s", "15s", "30s", "60s", "ALWAYS" };
+    static const char *ROT_S[]   = { "NORMAL", "FLIP" };
+    const char **BUF_S = buf_v2 ? BUF_S2 : BUF_S1;
 
     int used_slots = 0, valid_slots = 0;
     uint8_t last[7] = { 0, 0, 1, 3, 1, 1, 0 };
@@ -1420,6 +1504,10 @@ static void print_cfg_sector_status(const uint8_t sec[SECTOR_SZ]) {
                last[5] <= 4 ? SLP_S[last[5]] : "?",
                last[6] <= 1 ? ROT_S[last[6]] : "?");
     }
+}
+
+static inline void print_cfg_sector_status(const uint8_t sec[SECTOR_SZ]) {
+    print_cfg_sector_status_ex(sec, false);
 }
 
 static void print_splash_sector_status(const uint8_t sec[SECTOR_SZ]) {
@@ -1611,10 +1699,10 @@ static void print_ovs_sector_status(const uint8_t sec[SECTOR_SZ]) {
     }
 }
 
-static bool validate_oled_studio_pack(const uint8_t *buf, size_t fsize) {
-    if (fsize != SEC_OUI_PACK_V1 && fsize != SEC_OUI_PACK_SZ) {
-        fprintf(stderr, "ERROR: OLED Studio pack must be %u B (v1) or %u B (Pro v2), got %zu B\n",
-                SEC_OUI_PACK_V1, SEC_OUI_PACK_SZ, fsize);
+static bool validate_oled_studio_engine(const uint8_t *buf, size_t fsize) {
+    if (fsize != SEC_OUI_SECS * SECTOR_SZ && fsize != SEC_OUI_PACK_V1 && fsize != SEC_OUI_PACK_SZ) {
+        fprintf(stderr, "ERROR: OLED Studio engine/pack must be %u B, %u B, or %u B, got %zu B\n",
+                SEC_OUI_SECS * SECTOR_SZ, SEC_OUI_PACK_V1, SEC_OUI_PACK_SZ, fsize);
         return false;
     }
     uint32_t magic = get_le32(&buf[0]);
@@ -1623,10 +1711,20 @@ static bool validate_oled_studio_pack(const uint8_t *buf, size_t fsize) {
     uint32_t crc   = get_le32(&buf[12]);
     if (magic != 0x3149554fu || len < 256u || len > 12032u || (len & 255u) != 0u ||
         entry != 0x0001b001u || fnv1a_buf(&buf[256], len) != crc) {
-        fprintf(stderr, "ERROR: OLED Studio pack failed OUI1 header/CRC check (magic=0x%08x len=%u entry=0x%08x)\n",
+        fprintf(stderr, "ERROR: OLED Studio engine failed OUI1 header/CRC check (magic=0x%08x len=%u entry=0x%08x)\n",
                 magic, len, entry);
         return false;
     }
+    return true;
+}
+
+static bool validate_oled_studio_pack(const uint8_t *buf, size_t fsize) {
+    if (fsize != SEC_OUI_PACK_V1 && fsize != SEC_OUI_PACK_SZ) {
+        fprintf(stderr, "ERROR: OLED Studio pack must be %u B (v1) or %u B (Pro v2), got %zu B\n",
+                SEC_OUI_PACK_V1, SEC_OUI_PACK_SZ, fsize);
+        return false;
+    }
+    if (!validate_oled_studio_engine(buf, fsize)) return false;
     const uint8_t *spg = &buf[SEC_OUI_SECS * SECTOR_SZ];
     uint32_t smagic = get_le32(&spg[0]);
     uint8_t  nspl   = spg[4];
@@ -1697,6 +1795,40 @@ static int run_flash_oled_studio(libusb_device_handle *h, const uint8_t *pack, s
         written++;
     }
     printf("OLED Studio QSPI payload ready: %u sector(s) written & verified, %u unchanged skipped.\n",
+           written, skipped);
+    return 0;
+}
+
+static int run_flash_oled_studio_engine(libusb_device_handle *h, const uint8_t *pack) {
+    /* Surgical engine-only update: ONLY 0x01b000..0x01dfff in power-loss-safe order
+     * (0x01c000 -> 0x01d000 -> 0x01b000 header LAST), leaving custom SPG2/CIN1 art at
+     * 0x01e000..0x035fff 100% untouched! */
+    static const uint32_t ORDER[3] = { 1u, 2u, 0u };
+    uint8_t live[SECTOR_SZ];
+    uint32_t written = 0u, skipped = 0u;
+    printf("Updating KS01 OLED Studio OUI1 engine ONLY (0x01b000..0x01dfff; SPG2/CIN1 gallery preserved):\n");
+    for (uint32_t step = 0u; step < 3u; step++) {
+        uint32_t idx = ORDER[step];
+        uint32_t addr = SEC_OUI_START + idx * SECTOR_SZ;
+        const uint8_t *src = &pack[idx * SECTOR_SZ];
+        if (nor_read_sector(h, addr, live) < 0) {
+            fprintf(stderr, "\nERROR: read failed at 0x%06x\n", addr);
+            return -1;
+        }
+        if (memcmp(live, src, SECTOR_SZ) == 0) {
+            skipped++;
+            continue;
+        }
+        printf("  [%u/3] 0x%06x (OUI1 engine): erasing, writing, verifying... ", step + 1u, addr);
+        fflush(stdout);
+        if (write_and_verify_sector(h, addr, src) < 0) {
+            fprintf(stderr, "FAILED!\n");
+            return -1;
+        }
+        printf("OK\n");
+        written++;
+    }
+    printf("OUI1 engine ready: %u sector(s) written & verified, %u unchanged skipped.\n",
            written, skipped);
     return 0;
 }
@@ -1937,13 +2069,15 @@ static void print_space_summary(int om, int a_ui, int b_bm, int c_bap, int f_hoo
                  : ((om >= 3) ? 604u : (om == 2 ? (uint32_t)sizeof(STAGE5_LCD_008_PATCH) : 0u));
     uint32_t c8  = 608u;
 
-    uint32_t ua  = (a_ui == 2) ? (388u + 108u) : (a_ui == 1 ? ((uint32_t)sizeof(STAGE5_CAVE_00A_PATCH) - 4u) : 0u);
+    uint32_t ua  = (a_ui == 4) ? (388u + 24u + 108u)
+                 : ((a_ui == 3) ? (388u + 18u + 108u)
+                 : ((a_ui == 2) ? (388u + 108u) : (a_ui == 1 ? ((uint32_t)sizeof(STAGE5_CAVE_00A_PATCH) - 4u) : 0u)));
     uint32_t ca  = 414u + 116u; /* 530 B (Cave 00A + Cave AF) */
 
     uint32_t ub  = 0u;
     if (b_bm >= 3) {
         uint32_t btn_sz = (b_bm == 4) ? 488u : ((b_bm >= 5) ? 520u : 524u);
-        uint32_t b5_sz  = (b_bm >= 6) ? 232u : 226u;
+        uint32_t b5_sz  = (b_bm == 6 || b_bm == 8) ? 232u : 226u;
         ub = 88u + btn_sz + 152u + 204u + b5_sz + 220u;
     } else if (b_bm == 2) {
         ub = ((uint32_t)sizeof(STAGE5_CAVE_A_PATCH) - 4u) + ((uint32_t)sizeof(STAGE4_CAVE_B_PATCH) - 4u);
@@ -2093,7 +2227,7 @@ static int run_verify_only(libusb_device_handle *h, const uint8_t backup[QSPI_SI
     print_splash_sector_status(splash_sec);
 
     if (nor_read_sector(h, SEC_CFG, cfg_sec) < 0) return -1;
-    print_cfg_sector_status(cfg_sec);
+    print_cfg_sector_status_ex(cfg_sec, (a_ui >= 3 || b_bm >= 7));
 
     uint32_t crit[3] = { 0x000000u, 0x001000u, 0x002000u };
     for (int i = 0; i < 3; i++) {
@@ -2166,6 +2300,8 @@ static void usage(const char *prog) {
         "Mutating modes (require --yes-flash):\n"
         "  --selftest        Zero-risk write/verify/erase test on unused 0x03f000\n"
         "  --stage1          Apply UAC2 clock + 4 ms pre-buffer (0x011000, 0x008000)\n"
+        "  --stage1-v2       Upgrade 0x011000 to Stage 1 v2.1 (N=4000 rem-carry + rate-scaled\n"
+        "                    adjust_cb_v2.1 + <=37.5%% rate-clamped 8-30ms BUF if Stage 6)\n"
         "  --prebuf-4ms      Set pre-buffer ONLY (0x008000) to 4 ms  (safe <= 768 kHz / DSD512)\n"
         "  --prebuf-8ms      Set pre-buffer ONLY (0x008000) to 8 ms  (safe <= 384 kHz / DSD256)\n"
         "  --prebuf-12ms     Set pre-buffer ONLY (0x008000) to 12 ms (safe <= 192 kHz / DSD128)\n"
@@ -2186,6 +2322,8 @@ static void usage(const char *prog) {
         "  --clear-splash    Erase ONLY 0x03d000 splash art back to 0xFF (instant boot)\n"
         "  --oled-studio <bin> Install KS01 OLED Studio Pro pack (OUI1 + SPG2 + CIN1)\n"
         "                    into 0x01b000..0x035fff + upgrade ONLY 0x008000 & 0x00c000\n"
+        "  --oled-studio-engine <bin> Update ONLY OUI1 engine (0x01b000..0x01dfff),\n"
+        "                    preserving custom SPG2/CIN1 gallery art at 0x01e000..0x035fff\n"
         "  --clear-studio-settings Erase ONLY 0x03c000 OLED Studio state & AUTO boot counter\n"
         "  --remove-oled-studio Remove OLED Studio and revert 0x008000/0x00c000 to Stage 6 v3\n"
         "  --bad-apple <bin> Flash user-supplied BAP1 1-bit video pack to 0x01b000..0x037fff\n"
@@ -2231,6 +2369,7 @@ int main(int argc, char **argv) {
     bool do_selftest   = strcmp(mode, "--selftest") == 0;
     bool do_verify     = strcmp(mode, "--verify") == 0;
     bool do_stage1     = strcmp(mode, "--stage1") == 0;
+    bool do_stage1_v2  = strcmp(mode, "--stage1-v2") == 0;
     bool do_stage2     = strcmp(mode, "--stage2") == 0;
     bool do_s2_swap    = strcmp(mode, "--stage2-swap") == 0;
     bool do_s2_pin     = strcmp(mode, "--stage2-pinpol") == 0;
@@ -2242,6 +2381,7 @@ int main(int argc, char **argv) {
     bool do_spl_file   = strcmp(mode, "--splash") == 0;
     bool do_clear_spl  = strcmp(mode, "--clear-splash") == 0;
     bool do_oled_stu   = strcmp(mode, "--oled-studio") == 0;
+    bool do_oled_eng   = strcmp(mode, "--oled-studio-engine") == 0;
     bool do_clr_ovs    = strcmp(mode, "--clear-studio-settings") == 0;
     bool do_rm_stu     = strcmp(mode, "--remove-oled-studio") == 0;
     bool do_bad_apple  = strcmp(mode, "--bad-apple") == 0;
@@ -2266,10 +2406,10 @@ int main(int argc, char **argv) {
     if (strcmp(mode, "--prebuf-12ms") == 0) prebuf_target = 0x60;
     if (strcmp(mode, "--prebuf-16ms") == 0) prebuf_target = 0x80;
 
-    if (!do_selftest && !do_verify && !do_stage1 && !do_stage2 &&
+    if (!do_selftest && !do_verify && !do_stage1 && !do_stage1_v2 && !do_stage2 &&
         !do_s2_swap && !do_s2_pin && !do_stage3 && !do_stage4 &&
         !do_stage5 && !do_stage6 && !do_spl_demo && !do_spl_file &&
-        !do_clear_spl && !do_oled_stu && !do_clr_ovs && !do_rm_stu &&
+        !do_clear_spl && !do_oled_stu && !do_oled_eng && !do_clr_ovs && !do_rm_stu &&
         !do_bad_apple && !do_bap_audio && !do_clr_bch &&
         !do_clear_bap && !do_rm_bap && !do_clear_cfg &&
         !do_rst_stage6 && !do_rst_stage5 && !do_rst_stage4 && !do_rst_stage3 &&
@@ -2352,9 +2492,9 @@ int main(int argc, char **argv) {
 
     static uint8_t oui_pack[SEC_OUI_PACK_SZ];
     size_t oui_pack_sz = 0u;
-    if (do_oled_stu) {
+    if (do_oled_stu || do_oled_eng) {
         if (pargc < 3) {
-            fprintf(stderr, "ERROR: --oled-studio requires an OUI1 Studio pack .bin path\n");
+            fprintf(stderr, "ERROR: %s requires an OUI1 Studio pack .bin path\n", mode);
             return 1;
         }
         bak_path = (pargc >= 4) ? pargv[3] : default_backup_path();
@@ -2366,15 +2506,26 @@ int main(int argc, char **argv) {
         oui_pack_sz = fread(oui_pack, 1, sizeof(oui_pack), of);
         int extra = fgetc(of);
         fclose(of);
-        if (extra != EOF || !validate_oled_studio_pack(oui_pack, oui_pack_sz)) return 1;
+        if (extra != EOF) {
+            fprintf(stderr, "ERROR: %s exceeds OLED Studio pack size (%u B)\n", pargv[2], SEC_OUI_PACK_SZ);
+            return 1;
+        }
+        if (do_oled_stu ? !validate_oled_studio_pack(oui_pack, oui_pack_sz)
+                        : !validate_oled_studio_engine(oui_pack, oui_pack_sz)) {
+            return 1;
+        }
         uint32_t olen = get_le32(&oui_pack[4]);
         uint32_t ocrc = get_le32(&oui_pack[12]);
-        uint8_t  nspl = oui_pack[SEC_OUI_SECS * SECTOR_SZ + 4u];
-        if (oui_pack_sz == SEC_OUI_PACK_SZ) {
+        if (do_oled_eng) {
+            printf("Validated KS01 OLED Studio OUI1 engine: %s (OUI1 %u B CRC=0x%08x; SPG2/CIN1 untouched)\n",
+                   pargv[2], olen, ocrc);
+        } else if (oui_pack_sz == SEC_OUI_PACK_SZ) {
+            uint8_t nspl = oui_pack[SEC_OUI_SECS * SECTOR_SZ + 4u];
             uint8_t ncin = oui_pack[(SEC_OUI_SECS + SEC_SPG2_SECS) * SECTOR_SZ + 4u];
             printf("Validated KS01 OLED Studio Pro pack: %s (OUI1 %u B CRC=0x%08x + SPG2 %u splashes + CIN1 %u cinemagraphs)\n",
                    pargv[2], olen, ocrc, nspl, ncin);
         } else {
+            uint8_t nspl = oui_pack[SEC_OUI_SECS * SECTOR_SZ + 4u];
             printf("Validated KS01 OLED Studio v1 pack: %s (OUI1 %u B CRC=0x%08x + SPG1 %u splashes)\n",
                    pargv[2], olen, ocrc, nspl);
         }
@@ -2465,9 +2616,7 @@ int main(int argc, char **argv) {
         }
     } else if (do_clr_ovs) {
         rc = run_clear_studio_settings(h);
-    } else if (do_oled_stu) {
-        /* Surgical Stage 7 install: ONLY 8 non-ITCM sectors (0x01b000..0x022fff) + 0x00c000 + 0x008000!
-         * Preserves 0x00a000, 0x00b000, 0x00d000, 0x00f000, 0x011000, 0x03c000 OVS1, 0x03d000 splash, 0x03e000 NOR settings! */
+    } else if (do_oled_stu || do_oled_eng) {
         uint8_t chk_a[SECTOR_SZ], chk_b[SECTOR_SZ], chk_f[SECTOR_SZ], chk_ovs[SECTOR_SZ];
         bool av = false, be = false;
         int au = 0, bm = 0, fb = 0, fh = 0;
@@ -2476,18 +2625,21 @@ int main(int argc, char **argv) {
             nor_read_sector(h, SEC_SWAP,    chk_f) < 0 ||
             nor_read_sector(h, SEC_OVS_ADDR, chk_ovs) < 0) {
             rc = 1;
-        } else if (!identify_sec_00a000(chk_a, backup, &av, &au) || au != 2 ||
+        } else if (!identify_sec_00a000(chk_a, backup, &av, &au) || au < 2 ||
                    !identify_sec_00b000(chk_b, backup, &be, &bm) || bm < 5 ||
                    !identify_sec_00f000(chk_f, backup, &fb, &fh) || fh < 2) {
-            fprintf(stderr, "ERROR: --oled-studio requires Stage 6 base (0x00a000/0x00b000/0x00f000).\n"
-                            "       Run --stage6-menu or --all first, then --oled-studio %s.\n", pargv[2]);
+            fprintf(stderr, "ERROR: %s requires Stage 6 base (0x00a000/0x00b000/0x00f000).\n"
+                            "       Run --stage6-menu or --all first, then %s %s.\n", mode, mode, pargv[2]);
             rc = 1;
+        } else if (do_oled_eng) {
+            if (run_flash_oled_studio_engine(h, oui_pack) < 0) rc = 1;
+            if (!rc && update_sec_00c000(h, backup, 3) < 0) rc = 1;
+            if (!rc && update_sec_008000(h, backup, 0, 6) < 0) rc = 1;
         } else {
             printf("Installing KS01 OLED Studio%s:\n",
                    oui_pack_sz == SEC_OUI_PACK_SZ
                        ? " Pro (ES9038 Audio Lab + Diagnostics + 12 Splashes + 3 Dim Cinemagraphs)"
                        : " (5 Live Themes + 3 Screensavers + 5 Splashes)");
-            /* If 0x03c000 still holds a leftover Bad Apple!! audio overlay ("BCO1"), clear it for OVS1. */
             if (get_le32(&chk_ovs[0]) == 0x314f4342u) {
                 printf("  Clearing leftover Bad Apple!! audio overlay (BCO1) at 0x03c000 for OVS1...\n");
                 if (run_clear_studio_settings(h) < 0) rc = 1;
@@ -2495,6 +2647,40 @@ int main(int argc, char **argv) {
             if (!rc && run_flash_oled_studio(h, oui_pack, oui_pack_sz) < 0) rc = 1;
             if (!rc && update_sec_00c000(h, backup, 3) < 0) rc = 1;
             if (!rc && update_sec_008000(h, backup, 0, 6) < 0) rc = 1;
+        }
+    } else if (do_stage1_v2) {
+        /* Surgical Stage 1 v2.1 upgrade:
+         *  - 0x011000: N=4000 (500 ms / 2 Hz) + exact remainder carry + adjust_cb_v2.1 (preserves Stage 3 if present)
+         *  - 0x00a000: if Stage 6 present, upgrades to prebuf_cmp_stub_v2.1 (ZLP + <=37.5% rate clamp)
+         *  - 0x00b000: if Stage 6 v3/v4 present, upgrades BUF table to 8/16/24/30 ms (v3->7, v4->8)
+         * Preserves 0x008000, 0x00c000, 0x00d000, 0x00f000, and 0x01b000..0x03e000 untouched! */
+        printf("Applying Stage 1 v2.1 (N=4000 rem-carry + rate-scaled adjust_cb_v2.1 + <=37.5%% rate-clamped 8-30ms BUF):\n");
+        uint8_t cur_clk[SECTOR_SZ], cur_a[SECTOR_SZ], cur_b[SECTOR_SZ];
+        if (nor_read_sector(h, SEC_CLOCK, cur_clk) < 0 ||
+            nor_read_sector(h, SEC_VOLCVT, cur_a)  < 0 ||
+            nor_read_sector(h, SEC_ESS,    cur_b)  < 0) {
+            rc = 1;
+        } else {
+            int clk_lvl = identify_sector_level(SEC_CLOCK, cur_clk, backup);
+            bool a_s3 = false, b_s3 = false;
+            int a_ui = -1, b_bm = -1;
+            bool ok_a = identify_sec_00a000(cur_a, backup, &a_s3, &a_ui);
+            bool ok_b = identify_sec_00b000(cur_b, backup, &b_s3, &b_bm);
+            if (clk_lvl < 0 || !ok_a || !ok_b) {
+                fprintf(stderr, "SAFETY ABORT: live 0x011000/0x00a000/0x00b000 state unrecognized! No bytes written.\n");
+                rc = 1;
+            } else {
+                int want_clk = (clk_lvl == 2 || clk_lvl == 4 || clk_lvl == 6) ? 6 : 5;
+                if (update_sector_level(h, SEC_CLOCK, backup, want_clk) < 0) rc = 1;
+                if (!rc && a_ui >= 2) {
+                    if (update_sec_00a000(h, backup, -1, 4) < 0) rc = 1;
+                }
+                if (!rc && (b_bm == 5 || b_bm == 7)) {
+                    if (update_sec_00b000(h, backup, -1, 7) < 0) rc = 1;
+                } else if (!rc && (b_bm == 6 || b_bm == 8)) {
+                    if (update_sec_00b000(h, backup, -1, 8) < 0) rc = 1;
+                }
+            }
         }
     } else if (do_rm_stu) {
         printf("Removing KS01 OLED Studio (reverting 0x008000/0x00c000 to Stage 6 v3 + freeing 0x01b000..0x035fff & 0x03c000):\n");
@@ -2550,11 +2736,11 @@ int main(int argc, char **argv) {
         if (!rc && update_sector_level(h, SEC_PINPOL, backup, 0) < 0) rc = 1;
     } else if (do_stage6) {
         /* Power-loss-safe order: 0x011000 -> 0x00c000 -> 0x00a000 -> 0x00b000 -> 0x00f000 -> 0x008000 */
-        printf("Applying Stage 6 v5 persistent 10-item Settings Menu (+ Bad Apple!! Audio/FRINDEX Loader):\n");
-        if (update_sector_level(h, SEC_CLOCK,  backup, 2) < 0) rc = 1;
+        printf("Applying Stage 6 v5 persistent 10-item Settings Menu (+ Stage 1 v2.1 + ZLP/<=37.5%% 8-30ms BUF):\n");
+        if (update_sector_level(h, SEC_CLOCK,  backup, 6) < 0) rc = 1;
         if (!rc && update_sec_00c000(h, backup, 2) < 0) rc = 1;
-        if (!rc && update_sec_00a000(h, backup, 1, 2) < 0) rc = 1;
-        if (!rc && update_sec_00b000(h, backup, 1, 6) < 0) rc = 1;
+        if (!rc && update_sec_00a000(h, backup, 1, 4) < 0) rc = 1;
+        if (!rc && update_sec_00b000(h, backup, 1, 8) < 0) rc = 1;
         if (!rc && update_sec_00f000(h, backup, 2, 5) < 0) rc = 1;
         if (!rc && update_sec_008000(h, backup, 0, 5) < 0) rc = 1;
     } else if (do_rst_stage6) {
@@ -2615,13 +2801,13 @@ int main(int argc, char **argv) {
         if (!rc && update_sec_008000(h, backup, -1, 1) < 0) rc = 1;
     } else if (do_all) {
         /* Power-loss-safe order: 0x011000 -> 0x00d000 -> 0x03d000 -> 0x00c000 -> 0x00a000 -> 0x00b000 -> 0x00f000 -> 0x008000! */
-        printf("Applying full suite (Stage 1-6 + Built-in Demo Splash):\n");
-        if (update_sector_level(h, SEC_CLOCK,  backup, 2) < 0) rc = 1;
+        printf("Applying full suite (Stage 1 v2.1 + Stage 2-6 + Built-in Demo Splash):\n");
+        if (update_sector_level(h, SEC_CLOCK,  backup, 6) < 0) rc = 1;
         if (!rc && update_sector_level(h, SEC_PINPOL, backup, 1) < 0) rc = 1;
         if (!rc && run_flash_splash(h, SPLASH_DEMO_SEC) < 0) rc = 1;
         if (!rc && update_sec_00c000(h, backup, 2) < 0) rc = 1;
-        if (!rc && update_sec_00a000(h, backup, 1, 2) < 0) rc = 1;
-        if (!rc && update_sec_00b000(h, backup, 1, 6) < 0) rc = 1;
+        if (!rc && update_sec_00a000(h, backup, 1, 4) < 0) rc = 1;
+        if (!rc && update_sec_00b000(h, backup, 1, 8) < 0) rc = 1;
         if (!rc && update_sec_00f000(h, backup, 2, 5) < 0) rc = 1;
         if (!rc && update_sec_008000(h, backup, 0, 5) < 0) rc = 1;
     } else {

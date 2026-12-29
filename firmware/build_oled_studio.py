@@ -24,6 +24,7 @@ OUT_PACK = os.environ.get("KS01_OUT_PACK", str(BUILD / "ks01_oled_studio_demo.bi
 FW_SYMS = {
     "fw_queue_init":      0x00e688,
     "fw_queue_recv":      0x016130,
+    "fw_queue_send":      0x016170,
     "fw_msleep":          0x017058,
     "fw_oled_init":       0x00fa40,
     "fw_boot_splash":     0x00f780,

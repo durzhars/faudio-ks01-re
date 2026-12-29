@@ -154,7 +154,7 @@ sec_vma[".sec_menu"]      = 0x00f850
 # Check strict cave bounds AND strict 4-byte alignment (required for Thumb PC-rel LDR!)
 bounds = [
     (".sec_lcd",       0x0085a8, 0x008808),
-    (".sec_00a",       0x00acd4, 0x00ae72),
+    (".sec_00a",       0x00acd4, 0x00ae58),  # 0x00ae58..0x00ae71 reserved for STAGE6_PREBUF_HI_V21_00A (24/26 B)
     (".sec_af",        0x00af8c, 0x00b000),
     (".sec_b0",        0x00b054, 0x00b0b6),
     (".sec_btn",       0x00b15c, 0x00b406),
@@ -257,18 +257,160 @@ print(f"Applied {reloc_count} relocations cleanly!")
 # 1. Sector 0x008000: 0x008f18 bl #0x00abb4 (prebuf_cmp_stub)
 stub_008f18 = enc_bl(0x008f18, 0x00abb4, is_jump=False)
 
-# 2. Sector 0x00a000: 0x00abb4 prebuf_cmp_stub (20 B)
-stub_prebuf = asm_thumb("""
-    push {r1}
-    uxtb r0, r0
-    movw r1, #0x0371
-    movt r1, #0x2000
-    ldrb r1, [r1]
-    cmp  r0, r1
-    pop  {r1}
-    bx   lr
+# 2. Sector 0x00a000: 0x00abb4 prebuf_cmp_stub_v2.1 (44/44 B) + 0x00ae58 rate-clamp tail (24/26 B)
+#    ZLP guard (pkt_len == 0 -> prebuf_cnt--, force blt) + symmetric <=37.5% half-buffer clamp:
+#      <= 48 kHz  : full ST->prebuf_uf (8/16/24/30 ms)
+#      88.2-96k   : <= 16 ms (0x80)
+#      176.4-192k : <=  8 ms (0x40)
+#      >= 352.8k  : <=  4 ms (0x20)
+stub_prebuf_hi = asm_thumb("""
+    movs   r3, #0x80
+    cmp    r2, #3
+    it     hs
+    movhs  r3, #0x40
+    cmp    r2, #6
+    it     hs
+    movhs  r3, #0x20
+    cmp    r1, r3
+    it     hi
+    movhi  r1, r3
+    cmp    r0, r1
+    bx     lr
 """)
-assert len(stub_prebuf) == 20, f"prebuf stub len={len(stub_prebuf)}"
+assert len(stub_prebuf_hi) == 24, f"prebuf_hi_v21 len={len(stub_prebuf_hi)}"
+
+_pbuf_lo = bytearray(asm_thumb("""
+    uxtb   r0, r0
+    ldrh.w r1, [sp, #0x3a]
+    cbnz   r1, 1f
+    subs   r0, #1
+    strb.w r0, [sp, #0x29f]
+    cmp    r1, #1
+    bx     lr
+1:
+    ldr    r1, 4f
+    ldrb   r1, [r1]
+    ldr.w  r2, [sp, #0x270]
+    lsrs   r2, r2, #15
+    cmp    r2, #2
+    blo    2f
+    nop
+2:
+    cmp    r0, r1
+    bx     lr
+    .align 2
+4:  .word 0x20000371
+"""))
+_nop_off = _pbuf_lo.index(b"\x00\xbf")
+_pbuf_lo[_nop_off:_nop_off + 2] = enc_b16(0x00abb4 + _nop_off, 0x00ae58)
+stub_prebuf = bytes(_pbuf_lo)
+assert len(stub_prebuf) == 44, f"prebuf_v21 stub len={len(stub_prebuf)}"
+
+# 2a. Sector 0x011000: 0x011630..0x011663 exact sub-frame remainder carry (52/52 B)
+#     Paired with 0x01162a/0x011674 N=4000 (500 ms / 2 Hz) and 0x01169c nop x3 (no zeroing of [r1,#0x128]):
+#     Retains (total_bytes & ((1 << shift) - 1)) across SOF windows -> 0.000 ppm truncation bias!
+stub_sof_rem_v21 = asm_thumb("""
+    ldr    r1, [sp, #8]
+    ldr.w  r0, [r1, #0x128]
+    ldrb.w r2, [r1, #0x13c]
+    lsr.w  r3, r0, r2
+    str    r3, [sp]
+    lsl.w  r3, r3, r2
+    subs   r0, r0, r3
+    str.w  r0, [r1, #0x128]
+    ldr.w  r2, [r1, #0xe4]
+    ldr    r2, [r2, #0x3c]
+    cbz    r2, 1f
+    ldr.w  r0, [r1, #0xf8]
+    blx    r2
+    ldr    r1, [sp]
+    add    r0, r1
+    str    r0, [sp]
+1:
+    nop
+    nop
+    nop
+""")
+assert len(stub_sof_rem_v21) == 52, f"sof_rem_v21 len={len(stub_sof_rem_v21)}"
+
+# 2b. Sector 0x011000: 0x0116b0..0x01173f adjust_cb_v2.1 (144/144 B)
+#     Paired with N=4000 (2 Hz feedback updates) & exact sub-frame remainder carry:
+#       - streaming_active==0 guard
+#       - symmetric <=37.5% half-buffer target clamp (88.2/96k<=16ms, 176.4/192k<=8ms, 352.8k+<=4ms)
+#       - fallback 4ms (0x20) if ST->prebuf_uf < 0x20 (guarantees target >= 176 >= 128 for all UAC2 rates)
+#       - DoP-aware half-target + wrap-safe signed error (fill > 6144 -> underrun catch-up)
+#       - +-16 frame deadband, +-2 gentle trim (16 < |err| <= 64, +-83 ppm @ 48k),
+#         rate-scaled fast recovery (+-12 @ <=48k, +-24 @ 88.2/96k, +-48 @ >=176.4k -> ~+-500 ppm)
+stub_adjust_cb_v21 = asm_thumb("""
+    ldrh   r1, [r0, #0x34]
+    lsrs   r2, r1, #8
+    cbnz   r2, 1f
+    movs   r0, #0
+    bx     lr
+1:
+    push   {r4, r5}
+    ldr    r3, 6f
+    ldrb   r3, [r3]
+    cmp    r3, #0x20
+    it     lo
+    movlo  r3, #0x20
+    ldr    r2, [r0, #0x08]
+    lsrs   r5, r2, #15
+    movs   r4, #12
+    cmp    r5, #2
+    blo    2f
+    movs   r4, #24
+    movs   r1, #0x80
+    cmp    r5, #3
+    itt    hs
+    movhs  r4, #48
+    movhs  r1, #0x40
+    cmp    r5, #6
+    it     hs
+    movhs  r1, #0x20
+    cmp    r3, r1
+    it     hi
+    movhi  r3, r1
+2:
+    muls   r2, r3, r2
+    mov.w  r3, #8000
+    udiv   r2, r2, r3
+    ldrb.w r3, [r0, #0x34]
+    cmp    r3, #1
+    it     eq
+    lsreq  r2, r2, #1
+    ldrh   r1, [r0, #0x30]
+    ldr    r3, 5f
+    ldr    r3, [r3]
+    rsb    r1, r3, r1, lsl #2
+    add.w  r1, r1, #0x3b00
+    ubfx   r1, r1, #3, #13
+    cmp.w  r1, #0x1800
+    it     hi
+    subhi.w r1, r1, #0x2000
+    movs   r0, #0
+    subs   r1, r1, r2
+    mov    r2, r1
+    it     lt
+    rsblt  r2, r1, #0
+    cmp    r2, #16
+    bls    7f
+    movs   r0, #2
+    cmp    r2, #64
+    it     hi
+    movhi  r0, r4
+    cmp    r1, #0
+    it     gt
+    rsbgt  r0, r0, #0
+7:
+    pop    {r4, r5}
+    bx     lr
+    .align 2
+5:  .word 0x400e9020
+6:  .word 0x20000371
+""")
+assert len(stub_adjust_cb_v21) == 144, f"adjust_cb_v21 len={len(stub_adjust_cb_v21)} != 144"
+print(f"Assembled v2.1: sof_rem={len(stub_sof_rem_v21)}/52 B, adjust_cb={len(stub_adjust_cb_v21)}/144 B, prebuf={len(stub_prebuf)}/44 B + {len(stub_prebuf_hi)}/26 B")
 
 # 3. Sector 0x00a000: 0x00acd0 skip b #0x00ae72; nop
 skip_00a = enc_b16(0x00acd0, 0x00ae72) + b"\x00\xbf"
@@ -348,11 +490,12 @@ def join_aligned(base_addr, parts):
     return bytes(out)
 
 blobs = [
-    ("STAGE6_LCD_008",    0x0085a8, bytes(sec_by_name[".sec_lcd"]["data"])),
-    ("STAGE6_PREBUF_BL",  0x008f18, stub_008f18),
-    ("STAGE6_PREBUF_00A", 0x00abb4, stub_prebuf),
-    ("STAGE6_CAVE_00A",   0x00acd0, skip_00a + bytes(sec_by_name[".sec_00a"]["data"])),
-    ("STAGE6_CAVE_AF",    0x00af88, skip_af  + bytes(sec_by_name[".sec_af"]["data"])),
+    ("STAGE6_LCD_008",          0x0085a8, bytes(sec_by_name[".sec_lcd"]["data"])),
+    ("STAGE6_PREBUF_BL",        0x008f18, stub_008f18),
+    ("STAGE6_PREBUF_V21_00A",   0x00abb4, stub_prebuf),
+    ("STAGE6_CAVE_00A",         0x00acd0, skip_00a + bytes(sec_by_name[".sec_00a"]["data"])),
+    ("STAGE6_PREBUF_HI_V21_00A",0x00ae58, stub_prebuf_hi),
+    ("STAGE6_CAVE_AF",          0x00af88, skip_af  + bytes(sec_by_name[".sec_af"]["data"])),
     ("STAGE6_B012_GUARD", 0x00b012, stub_b012),
     ("STAGE6_CAVE_B0",    0x00b054, bytes(sec_by_name[".sec_b0"]["data"])),
     ("STAGE6_BIG_CAVE_A", 0x00b14c, join_aligned(0x00b14c, [
@@ -377,8 +520,10 @@ blobs = [
         (sec_vma[".sec_bap"],       sec_by_name[".sec_bap"]["data"]),
     ])),
     ("STAGE6_BCO_00C",    0x00c970, bytes(sec_by_name[".sec_bco"]["data"])),
-    ("STAGE6_SPLASH_00F", 0x00f780, bytes(sec_by_name[".sec_splash"]["data"])),
-    ("STAGE6_CAVE_00F",   0x00f850, bytes(sec_by_name[".sec_menu"]["data"])),
+    ("STAGE6_SPLASH_00F",       0x00f780, bytes(sec_by_name[".sec_splash"]["data"])),
+    ("STAGE6_CAVE_00F",         0x00f850, bytes(sec_by_name[".sec_menu"]["data"])),
+    ("STAGE1_SOF_REM_V21",      0x011630, stub_sof_rem_v21),
+    ("STAGE1_ADJUST_CB_V21",    0x0116b0, stub_adjust_cb_v21),
 ]
 
 # Verify ZERO overlaps among blobs AND with Stage 1/2/3/4 fixed patches!
@@ -394,6 +539,10 @@ fixed_patches = [
     ("S3_vol_dn_r",     0x00f53c, 2),
     ("S2_flexio_rst",   0x00f57e, 2),
     ("S3_oled_ctr",     0x00fa78, 2),
+    ("S1_dma_wrap",     0x01158c, 2),
+    ("S1_sof_cmp",      0x01162a, 4),
+    ("S1_sof_div",      0x011674, 4),
+    ("S1_sof_nozero",   0x01169c, 6),
 ]
 all_ranges = [(n, a, a + len(d)) for n, a, d in blobs] + [(n, a, a + l) for n, a, l in fixed_patches]
 all_ranges.sort(key=lambda x: x[1])
@@ -407,23 +556,31 @@ orig = open(BACKUP, "rb").read()
 patched = bytearray(orig)
 for name, addr, data in blobs:
     sec = addr & ~0xfff
-    assert sec in (0x008000, 0x00a000, 0x00b000, 0x00c000, 0x00f000), f"Disallowed sector 0x{sec:06x} for {name}"
+    assert sec in (0x008000, 0x00a000, 0x00b000, 0x00c000, 0x00f000, 0x011000), f"Disallowed sector 0x{sec:06x} for {name}"
     assert (addr + len(data) - 1) & ~0xfff == sec, f"Blob {name} crosses 4KB sector boundary!"
     patched[addr:addr + len(data)] = data
+# Also apply fixed Stage 1 v2.1 SOF patches so preview binary has complete runnable N=4000 SOF loop
+patched[0x01158c:0x01158e] = bytes([0x05, 0xd3])
+patched[0x01162a:0x01162e] = bytes([0xb0, 0xf5, 0x7a, 0x6f])
+patched[0x011674:0x011678] = bytes([0x4f, 0xf4, 0x7a, 0x62])
+patched[0x01169c:0x0116a2] = bytes([0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf])
 
 md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB)
 print("\n=== Capstone Audit of ALL Glue Stubs & Skip Branches ===")
 audit_spans = [
-    ("0x008f18 prebuf BL",       0x008f14, 0x008f20),
-    ("0x00abb4 prebuf_cmp_stub", 0x00abb4, 0x00abc8),
-    ("0x00acd0 Cave 00A skip",   0x00acd0, 0x00acd8),
-    ("0x00af88 Cave AF skip",    0x00af88, 0x00af90),
-    ("0x00b012 B0 guard",        0x00b010, 0x00b018),
-    ("0x00b14c ES9038 fastpath", 0x00b14c, 0x00b160),
-    ("0x00b498 Cave B skip",     0x00b498, 0x00b4a4),
-    ("0x00b5ca hw_mute guard",   0x00b5c0, 0x00b5e4),
-    ("0x00b73a Hard Cap stub",   0x00b730, 0x00b75e),
-    ("0x00b76a Cave B7 skip",    0x00b76a, 0x00b776),
+    ("0x008f18 prebuf BL",            0x008f14, 0x008f20),
+    ("0x00abb4 prebuf_cmp_stub_v2.1", 0x00abb4, 0x00abdc),
+    ("0x00acd0 Cave 00A skip",        0x00acd0, 0x00acd8),
+    ("0x00ae58 prebuf_hi_v2.1",       0x00ae58, 0x00ae70),
+    ("0x00af88 Cave AF skip",         0x00af88, 0x00af90),
+    ("0x00b012 B0 guard",             0x00b010, 0x00b018),
+    ("0x00b14c ES9038 fastpath",      0x00b14c, 0x00b160),
+    ("0x00b498 Cave B skip",          0x00b498, 0x00b4a4),
+    ("0x00b5ca hw_mute guard",        0x00b5c0, 0x00b5e4),
+    ("0x00b73a Hard Cap stub",        0x00b730, 0x00b75e),
+    ("0x00b76a Cave B7 skip",         0x00b76a, 0x00b776),
+    ("0x01162a SOF N=4000+rem_v2.1",  0x01162a, 0x0116a6),
+    ("0x0116b0 adjust_cb_v2.1",       0x0116b0, 0x011738),
 ]
 for title, lo, hi in audit_spans:
     print(f"--- {title} ---")

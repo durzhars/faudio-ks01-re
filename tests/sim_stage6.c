@@ -115,7 +115,7 @@ static const ro_tbl_t RT = {
     .cap  = { 0u, 24u, 40u, 56u },
     .flt  = { 4u, 0u, 1u, 2u, 3u, 6u, 7u },
     .dpll = { 3u, 5u, 10u, 15u },
-    .buf  = { 0x20u, 0x40u, 0x60u, 0x80u },
+    .buf  = { 0x40u, 0x80u, 0xc0u, 0xf0u },
     .brt  = { 0x30u, 0x70u, 0xc0u, 0xffu },
     .maxv = { 3u, 6u, 3u, 3u, 3u, 4u, 1u },
     .slp  = { 5u, 15u, 30u, 60u, 0u },
@@ -125,7 +125,7 @@ static const char MENU_VALS[205] =
     "OFF   -12dB -20dB -28dB "
     "APOD  FSTLINSLWLIN" "FSTMINSLWMINHYBRIDBRICK "
     "LOW 3 MED 5 HI 10 MAX 15"
-    "4ms   8ms   12ms  16ms  "
+    "8ms   16ms  24ms  30ms  "
     "20%   44%   75%   100%  "
     "5s    15s   30s   60s   ALWAYS"
     "NORMALFLIP  "
@@ -489,7 +489,7 @@ int main(void) {
     assert(ST->fields[F_CAP]  == 0 && ST->vol_floor == 0);
     assert(ST->fields[F_FLT]  == 0 && sim_ess_regs[7] == 0x80);
     assert(ST->fields[F_DPLL] == 1 && sim_ess_regs[12] == 0x5a);
-    assert(ST->fields[F_BUF]  == 3 && ST->prebuf_uf == 0x80);
+    assert(ST->fields[F_BUF]  == 3 && ST->prebuf_uf == 0xf0);
     assert(ST->fields[F_BRT]  == 1);
     assert(ST->fields[F_SLP]  == 1);
     assert(ST->fields[F_ROT]  == 0);
@@ -548,17 +548,17 @@ int main(void) {
     }
     printf("[PASS] 4. All 4 ES9038Q2M DPLL bandwidths (DSD nibble preserved)\n");
 
-    /* BUF: 4/8/12/16 ms */
+    /* BUF: 8/16/24/30 ms */
     menu_handle(MENU_EV_NEXT);
-    assert(strcmp(sim_last_line, "[4] BUF: 16ms   ") == 0);
-    const char *buf_str[4] = { "[4] BUF: 4ms    ", "[4] BUF: 8ms    ", "[4] BUF: 12ms   ", "[4] BUF: 16ms   " };
-    const uint8_t buf_uf[4] = { 0x20, 0x40, 0x60, 0x80 };
+    assert(strcmp(sim_last_line, "[4] BUF: 30ms   ") == 0);
+    const char *buf_str[4] = { "[4] BUF: 8ms    ", "[4] BUF: 16ms   ", "[4] BUF: 24ms   ", "[4] BUF: 30ms   " };
+    const uint8_t buf_uf[4] = { 0x40, 0x80, 0xc0, 0xf0 };
     for (int i = 0; i < 4; i++) {
         menu_handle(MENU_EV_CHANGE);
         assert(strcmp(sim_last_line, buf_str[i]) == 0);
         assert(ST->prebuf_uf == buf_uf[i]);
     }
-    printf("[PASS] 5. Live USB pre-buffer selection (4/8/12/16 ms)\n");
+    printf("[PASS] 5. Live USB pre-buffer selection (8/16/24/30 ms)\n");
 
     /* BRT: 20%/44%/75%/100% */
     menu_handle(MENU_EV_NEXT);
@@ -726,7 +726,7 @@ int main(void) {
     assert(strcmp(sim_last_line, "[3] DPL: MED 5  ") == 0 && ST->menu_open == 1);
     /* Glitched Vol- hitting BTN_BOTH -> MUST NOT exit; advances on release! */
     btn_step(&b, 0, BTN_VOL_DN); btn_step(&b, 0, BTN_BOTH); btn_step(&b, 0, BTN_IDLE);
-    assert(strcmp(sim_last_line, "[4] BUF: 16ms   ") == 0 && ST->menu_open == 1);
+    assert(strcmp(sim_last_line, "[4] BUF: 30ms   ") == 0 && ST->menu_open == 1);
     /* Hold Vol+ 1500ms (1.5s) -> exits & saves to NOR! */
     btn_step(&b, 0, BTN_VOL_UP); assert(btn_timeout(&b) == 1500u);
     btn_step(&b, 1, BTN_VOL_UP);

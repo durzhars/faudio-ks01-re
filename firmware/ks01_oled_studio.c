@@ -30,6 +30,7 @@
 /* Immutable stock firmware functions ONLY (zero dependency on Stage 6 cave addresses!) */
 extern void     fw_queue_init(void *hdr, void *buf, uint32_t n);                 /* 0x00e688 */
 extern uint32_t fw_queue_recv(uint32_t msg[4], uint32_t timeout_ms);             /* 0x016130 */
+extern uint32_t fw_queue_send(uint32_t thr, uint32_t id, uint32_t a, uint32_t b);/* 0x016170 */
 extern void     fw_msleep(uint32_t ms);                                          /* 0x017058 */
 extern void     fw_oled_init(void);                                              /* 0x00fa40 */
 extern void     fw_oled_clear(uint32_t full);                                    /* 0x008938 */
@@ -51,7 +52,10 @@ extern void     fw_flexio_clk(uint32_t mclk, uint32_t rate, uint32_t pre);      
 
 #define GPIO1_DR        (*(volatile uint32_t *)0x401b8000u)
 #define TICK_MS         (*(volatile uint32_t *)0x200000b4u)
+#define OLED_I2C_ERR    (*(volatile uint32_t *)0x200002d0u)
 #define I2S_DMA_CB      (*(volatile uint32_t *)0x200002e0u)
+#define I2C3_HANDLE     (*(volatile uint32_t *)0x200002ecu)
+#define OLED_LAST_HASH  (*(volatile uint32_t *)0x20000378u)
 #define USB_HOST_MUTE   (*(volatile uint8_t  *)0x20000300u)
 #define ESS_REG_SHADOW  ((volatile uint8_t   *)0x20000306u)
 #define FLEXIO2_SDEN    (*(volatile uint32_t *)0x401b0030u)
@@ -81,9 +85,9 @@ extern void     fw_flexio_clk(uint32_t mclk, uint32_t rate, uint32_t pre);      
 #define CFG_VER         1u
 
 #define T_POPUP_MS      1200u
-#define T_ANIM_MS       110u
-#define T_DIAG_MS       500u
-#define T_SAVER_MS      85u
+#define T_ANIM_MS       180u    /* ~144 ms real @ 1.25x SysTick (~7 FPS partial-diff STARS & CASSET) */
+#define T_DIAG_MS       2500u   /* ~2.0 s real @ 1.25x SysTick (DIAG HUD; 0 OLED flushes when unchanged) */
+#define T_SAVER_MS      85u     /* Idle-only screensavers (audio playback sleeps straight to OLED_OFF!) */
 #define T_DEEP_SLP_MS   150000u /* ~2.0 real minutes @ 1.25x SysTick -> full panel OFF */
 #define SAVER_CONTRAST  0x12u   /* ~7% dim glow for zero burn-in */
 
@@ -183,7 +187,7 @@ static const studio_ro_t SRO = {
     .cap    = { 0u, 24u, 40u, 56u },
     .flt    = { 4u, 0u, 1u, 2u, 3u, 6u, 7u },
     .dpll   = { 3u, 5u, 10u, 15u },
-    .buf    = { 0x20u, 0x40u, 0x60u, 0x80u },
+    .buf    = { 0x40u, 0x80u, 0xc0u, 0xf0u },
     .brt    = { 0x30u, 0x70u, 0xc0u, 0xffu },
     .maxv   = { 3u, 6u, 3u, 3u, 3u, 4u, 1u },
     .slp    = { 5u, 15u, 30u, 60u, 0u },
@@ -198,7 +202,7 @@ static const studio_ro_t SRO = {
         "LOW 3 MED 5 HI 10 MAX 15"                                      /* 11..14 (4) DPL */
         "CLEAN WARM2HTUBE  CRISP "                                      /* 15..18 (4) THD */
         "CENTER"                                                        /* 19     (1) BAL dynamic */
-        "4ms   8ms   12ms  16ms  "                                      /* 20..23 (4) BUF */
+        "8ms   16ms  24ms  30ms  "                                      /* 20..23 (4) BUF */
         "20%   44%   75%   100%  "                                      /* 24..27 (4) BRT */
         "5s    15s   30s   60s   ALWAYS"                                /* 28..32 (5) SLP */
         "NORMALFLIP  "                                                  /* 33..34 (2) ROT */
@@ -258,52 +262,179 @@ static void oui_apply_brt(void) {
 
 __attribute__((section(".sec_code"), noinline))
 static void oui_oled_power(uint32_t on) {
-    if (on) fw_oled_clear(1u);
+    OLED_LAST_HASH = 0u;
+    /* Never call stock fw_oled_clear(1u) on wake — it blasts 524 single-byte
+     * 100 kHz LPI2C3 writes (~340 ms!). Boot clears all 4 pages once, and every
+     * wake path immediately flushes all 256 bytes of pages 0..1 via 16 B bursts. */
     fw_oled_write_byte(on ? 0xafu : 0xaeu, 0u);
 }
 
-/* Flush column-packed uint16_t fb[128] to SSD1306 with hardware RBIT 180-deg flip! */
+/* Multi-byte LPI2C3 burst write (stock I2C Driver msg_id=3 @ 0x006510 / 0x00e040).
+ * Stock LPI2C3 runs at 100 kHz (0x000186a0 @ 0x00f230): 16-byte bursts hold the shared
+ * I2C bus for only ~1.62 ms (< 2.0 ms USB Audio RX ring) while keeping Priority-3 I2C
+ * Driver RPC overhead 12x lower than stock single-byte writes! */
+__attribute__((section(".sec_code"), noinline))
+static void oui_oled_write_data_burst(const uint8_t *buf, uint32_t len) {
+    if (OLED_I2C_ERR != 0u) return;
+    uint32_t h = I2C3_HANDLE;
+    if (h != 0u) {
+        struct {
+            uint32_t       status;
+            uint32_t       addr;
+            uint32_t       reg;
+            const uint8_t *ptr;
+            uint32_t       len;
+        } req;
+        req.status = 0xccu;
+        req.addr   = 0x78u;
+        req.reg    = 0x40u;
+        req.ptr    = buf;
+        req.len    = len;
+        uint32_t rc = fw_queue_send(h, 3u, (uint32_t)(uintptr_t)&req, 0xffffffffu);
+        OLED_I2C_ERR = (rc != 0u) ? 0xffffffffu : req.status;
+        return;
+    }
+    for (uint32_t i = 0u; i < len; i++) fw_oled_write_byte(buf[i], 1u);
+}
+
+__attribute__((section(".sec_code"), noinline))
+static uint32_t oui_fb_hash(const uint16_t fb[128], uint32_t rot) {
+    uint32_t h = 0x811c9dc5u ^ rot;
+    for (uint32_t i = 0u; i < 128u; i++) {
+        h ^= (uint32_t)fb[i];
+        h *= 0x01000193u;
+    }
+    return (h == 0u) ? 1u : h;
+}
+
+__attribute__((section(".sec_code"), noinline))
+static uint8_t oui_fb_phys_byte(const uint16_t fb[128], uint32_t page, uint32_t phys_x, uint32_t rot) {
+    uint32_t lp = page ^ rot;
+    uint32_t lx = rot ? (127u - phys_x) : phys_x;
+    uint16_t w = fb[lx];
+    uint8_t b = (lp == 0u) ? (uint8_t)(w & 0xffu) : (uint8_t)(w >> 8);
+    if (rot) {
+        uint32_t rb;
+        __asm__("rbit %0, %1" : "=r"(rb) : "r"((uint32_t)b));
+        b = (uint8_t)(rb >> 24);
+    }
+    return b;
+}
+
+/* Flush column-packed uint16_t fb[128] to SSD1306 via 16x16-byte LPI2C3 bursts + RBIT flip,
+ * yielding 1 ms between page 0 and page 1 for USB Audio RX safety across ALL themes & savers.
+ * Skips redundant I2C traffic when rendered framebuffer + rotation are unchanged! */
 __attribute__((section(".sec_code"), noinline))
 static void oui_flush(const uint16_t fb[128]) {
     uint32_t rot = ST->fields[F_ROT] & 1u;
+    uint32_t h = oui_fb_hash(fb, rot);
+    if (OLED_LAST_HASH == h) return;
+    OLED_LAST_HASH = h;
+
+    uint8_t chunk[16];
     for (uint32_t page = 0u; page < 2u; page++) {
         fw_oled_write_byte((uint8_t)(0xb0u + page), 0u);
         fw_oled_write_byte(0x00u, 0u);
         fw_oled_write_byte(0x10u, 0u);
-        uint32_t lp = page ^ rot;
-        for (uint32_t x = 0u; x < 128u; x++) {
-            uint32_t lx = rot ? (127u - x) : x;
-            uint16_t w = fb[lx];
-            uint8_t b = (lp == 0u) ? (uint8_t)(w & 0xffu) : (uint8_t)(w >> 8);
-            if (rot) {
-                uint32_t rb;
-                __asm__("rbit %0, %1" : "=r"(rb) : "r"((uint32_t)b));
-                b = (uint8_t)(rb >> 24);
+        for (uint32_t off = 0u; off < 128u; off += 16u) {
+            for (uint32_t j = 0u; j < 16u; j++) {
+                chunk[j] = oui_fb_phys_byte(fb, page, off + j, rot);
             }
-            fw_oled_write_byte(b, 1u);
+            oui_oled_write_data_burst(chunk, 16u);
         }
+        if (page == 0u) fw_msleep(1u);
     }
 }
 
-/* Flush raw 256-byte page-packed frame (2 pages x 128 B) with RBIT 180-deg flip! */
+/* Partial dirty-column diff flush for animated themes (STARS / CASSET):
+ * Only updates SSD1306 physical columns that actually changed since prev (handling 180-deg
+ * RBIT flip identically to oui_flush!), coalescing short <=5-column clean gaps inside <=16 B
+ * bursts and trimming trailing clean bytes. Falls back to full oui_flush(cur) if GDDRAM hash
+ * does not match prev, guaranteeing zero stale pixels under every transition. */
+__attribute__((section(".sec_code"), noinline))
+static void oui_flush_diff(const uint16_t cur[128], const uint16_t prev[128]) {
+    uint32_t rot = ST->fields[F_ROT] & 1u;
+    uint32_t h_cur = oui_fb_hash(cur, rot);
+    if (OLED_LAST_HASH == h_cur) return;
+
+    if (prev == (const uint16_t *)0 || OLED_LAST_HASH != oui_fb_hash(prev, rot)) {
+        oui_flush(cur);
+        return;
+    }
+    OLED_LAST_HASH = h_cur;
+
+    uint8_t chunk[16];
+    for (uint32_t page = 0u; page < 2u; page++) {
+        uint32_t x = 0u;
+        uint32_t page_set = 0u;
+        while (x < 128u) {
+            if (oui_fb_phys_byte(cur, page, x, rot) == oui_fb_phys_byte(prev, page, x, rot)) {
+                x++;
+                continue;
+            }
+            uint32_t x0 = x;
+            uint32_t run_len = 0u;
+            uint32_t last_dirty = 0u;
+            uint32_t clean_gap = 0u;
+            while (x < 128u && run_len < 16u) {
+                uint8_t cb = oui_fb_phys_byte(cur, page, x, rot);
+                uint8_t pb = oui_fb_phys_byte(prev, page, x, rot);
+                chunk[run_len++] = cb;
+                x++;
+                if (cb != pb) {
+                    last_dirty = run_len;
+                    clean_gap = 0u;
+                } else {
+                    clean_gap++;
+                    if (clean_gap > 5u) break;
+                }
+            }
+            if (!page_set) {
+                fw_oled_write_byte((uint8_t)(0xb0u + page), 0u);
+                page_set = 1u;
+            }
+            fw_oled_write_byte((uint8_t)(x0 & 0x0fu), 0u);
+            fw_oled_write_byte((uint8_t)(0x10u | (x0 >> 4)), 0u);
+            oui_oled_write_data_burst(chunk, last_dirty);
+        }
+        if (page == 0u && page_set != 0u) fw_msleep(1u);
+    }
+}
+
+/* Flush raw 256-byte page-packed frame (2 pages x 128 B) via 16x16-byte bursts + RBIT flip,
+ * yielding 1 ms between page 0 and page 1 + FNV-1a dirty-frame skip (ALL CIN1 savers & splashes)! */
 __attribute__((section(".sec_code"), noinline))
 static void oui_flush_raw256(const uint8_t buf[256]) {
     uint32_t rot = ST->fields[F_ROT] & 1u;
-    uint32_t idx = rot ? 255u : 0u;
+    uint32_t h = 0x811c9dc5u ^ (rot << 1) ^ 0x5au;
     for (uint32_t i = 0u; i < 256u; i++) {
-        if ((i & 127u) == 0u) {
-            fw_oled_write_byte(i ? 0xb1u : 0xb0u, 0u);
-            fw_oled_write_byte(0x00u, 0u);
-            fw_oled_write_byte(0x10u, 0u);
+        h ^= (uint32_t)buf[i];
+        h *= 0x01000193u;
+    }
+    if (h == 0u) h = 1u;
+    if (OLED_LAST_HASH == h) return;
+    OLED_LAST_HASH = h;
+
+    uint8_t chunk[16];
+    for (uint32_t page = 0u; page < 2u; page++) {
+        fw_oled_write_byte((uint8_t)(0xb0u + page), 0u);
+        fw_oled_write_byte(0x00u, 0u);
+        fw_oled_write_byte(0x10u, 0u);
+        for (uint32_t off = 0u; off < 128u; off += 16u) {
+            if (!rot) {
+                oui_oled_write_data_burst(&buf[page * 128u + off], 16u);
+            } else {
+                uint32_t idx = 255u - (page * 128u + off);
+                for (uint32_t j = 0u; j < 16u; j++) {
+                    uint8_t b = buf[idx - j];
+                    uint32_t rb;
+                    __asm__("rbit %0, %1" : "=r"(rb) : "r"((uint32_t)b));
+                    chunk[j] = (uint8_t)(rb >> 24);
+                }
+                oui_oled_write_data_burst(chunk, 16u);
+            }
         }
-        uint8_t b = buf[idx];
-        idx += rot ? ~0u : 1u;
-        if (rot) {
-            uint32_t rb;
-            __asm__("rbit %0, %1" : "=r"(rb) : "r"((uint32_t)b));
-            b = (uint8_t)(rb >> 24);
-        }
-        fw_oled_write_byte(b, 1u);
+        if (page == 0u) fw_msleep(1u);
     }
 }
 
@@ -483,8 +614,8 @@ static void oui_apply_bal(uint32_t master_att, int8_t bal) {
 
 /* ---------- Render All 6 Live OLED UI Themes (Option B Scaled Compact + DIAG HUD!) ---------- */
 __attribute__((section(".sec_code"), noinline))
-static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, uint32_t vol_att) {
-    uint16_t fb[128];
+static void oui_render_theme_fb(uint16_t fb[128], const ovs_t *ovs, uint8_t anim_tick,
+                                uint32_t playing, uint32_t rate, uint32_t vol_att) {
     fb_clear(fb);
 
     char rstr[8];
@@ -498,7 +629,6 @@ static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, ui
         for (uint32_t i = 0u; i < rl; i++) db16[i] = rstr[i];
         fb_draw_str8(fb, 0u, db16, 16u);
         fb_vol_bar(fb, vol_att, 0u, 0u);
-        oui_flush(fb);
         return;
     }
 
@@ -548,7 +678,6 @@ static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, ui
             if (bx > 124) bx = 124;
             fb[bx] |= 0x6000u; fb[bx + 1] |= 0x6000u;
         }
-        oui_flush(fb);
         return;
     }
 
@@ -597,7 +726,6 @@ static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, ui
         char db_lbl[3];
         db_lbl[0] = 'd'; db_lbl[1] = 'B'; db_lbl[2] = '\0';
         fb_draw_glyphs(fb, 115u, 6u, db_lbl, BMP_MED_5X8, 5u);
-        oui_flush(fb);
         return;
     }
 
@@ -627,7 +755,7 @@ static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, ui
         fb_draw_glyphs(fb, x_rate, 3u, rstr, BMP_MED_5X8, 5u);
         fb_vol_bar(fb, vol_att, 1u, 1u);
     } else if (thm == THM_CASSET) {
-        uint32_t phase = (playing && !ST->hw_mute) ? (ovs->anim_tick & 3u) : 0u;
+        uint32_t phase = (playing && !ST->hw_mute) ? ((uint32_t)anim_tick & 3u) : 0u;
         fb_blit16(fb, 2, 2u, &BMP_CASSETTE[phase * 20u], 20u);
         oui_fmt_rate(rstr, playing, rate, 0u);
         fb_draw_glyphs(fb, 25u, 3u, rstr, BMP_MED_5X8, 5u);
@@ -639,7 +767,7 @@ static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, ui
         int32_t sky_r = (int32_t)db_x - 5;
         int32_t span = sky_r - sky_l;
         if (span >= 12) {
-            uint32_t tk = ovs->anim_tick;
+            uint32_t tk = anim_tick;
             int32_t cx = sky_l + 3 + (int32_t)(tk % (uint32_t)(span - 5));
             fb_star4(fb, cx, 5, 1u);
             if (cx - 2 >= sky_l) fb_put_px(fb, cx - 2, 5);
@@ -653,7 +781,22 @@ static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, ui
         }
         fb_vol_bar(fb, vol_att, 0u, 1u);
     }
+}
+
+__attribute__((section(".sec_code"), noinline))
+static void oui_draw_theme(const ovs_t *ovs, uint32_t playing, uint32_t rate, uint32_t vol_att) {
+    uint16_t fb[128];
+    oui_render_theme_fb(fb, ovs, ovs->anim_tick, playing, rate, vol_att);
     oui_flush(fb);
+}
+
+__attribute__((section(".sec_code"), noinline))
+static void oui_draw_theme_anim(const ovs_t *ovs, uint32_t playing, uint32_t rate, uint32_t vol_att) {
+    uint16_t prev_fb[128];
+    uint16_t cur_fb[128];
+    oui_render_theme_fb(prev_fb, ovs, (uint8_t)(ovs->anim_tick - 1u), playing, rate, vol_att);
+    oui_render_theme_fb(cur_fb, ovs, ovs->anim_tick, playing, rate, vol_att);
+    oui_flush_diff(cur_fb, prev_fb);
 }
 
 /* ---------- Render All 6 Burn-In-Safe Dim Screensavers (3 Built-In + 3 CIN1 QSPI Cinemagraphs!) ---------- */
@@ -1140,7 +1283,7 @@ rot_scan_done:
         for (uint32_t i = 0u; i < 3u; i++) {
             const uint8_t *e = &bp[16u + (i << 4)];
             ovs->cin_pg[i] = (uint16_t)(e[0] | ((uint16_t)e[1] << 8));
-            ovs->cin_nf[i] = (uint16_t)(e[2] | ((uint16_t)e[3] << 8));
+            ovs->cin_nf[i] = (uint16_t)e[2];
         }
         ovs->cin_ok = 1u;
     }
@@ -1355,10 +1498,12 @@ uint32_t oui_lcd_thread(uint32_t arg) {
     oui_apply_thd(ovs.thd);
     oui_apply_bal(ovs.cur_vol, ovs.bal);
     fw_oled_init();
+    OLED_LAST_HASH = 0u;
     oui_apply_brt();
     oui_play_splash(&ovs, 1u);
     fw_set_pcm_led(1u);
     fw_oled_clear(1u);
+    OLED_LAST_HASH = 0u;
 
     uint32_t oled_st = OLED_ACTIVE, playing = 0u, rate = 0u, popup_on = 0u;
     uint32_t vol_att = ovs.cur_vol;
@@ -1388,7 +1533,10 @@ uint32_t oui_lcd_thread(uint32_t arg) {
                     if (slp != 0u) {
                         uint32_t el = now - act_tick;
                         if (el >= slp) {
-                            if (ovs.scr == SCR_BLANK) {
+                            /* Audio-Pure rule: while music is playing, sleep straight to OLED_OFF
+                             * (0 LPI2C3 traffic, 0 charge-pump switching noise, 0 burn-in).
+                             * Animated screensavers run smoothly whenever IDLE / paused. */
+                            if (ovs.scr == SCR_BLANK || playing != 0u) {
                                 oled_st = OLED_OFF;
                                 oui_oled_power(0u);
                             } else {
@@ -1422,11 +1570,12 @@ uint32_t oui_lcd_thread(uint32_t arg) {
             if (!ST->menu_open && !popup_on) {
                 ovs.anim_tick++;
                 if (oled_st == OLED_ACTIVE) {
-                    if ((ovs.thm == THM_CASSET && playing && !ST->hw_mute) ||
-                        ovs.thm == THM_STARS || ovs.thm == THM_DIAG) {
+                    if ((ovs.thm == THM_CASSET && playing && !ST->hw_mute) || ovs.thm == THM_STARS) {
+                        oui_draw_theme_anim(&ovs, playing, rate, vol_att);
+                    } else if (ovs.thm == THM_DIAG) {
                         oui_draw_theme(&ovs, playing, rate, vol_att);
                     }
-                } else if (oled_st == OLED_SAVER) {
+                } else if (oled_st == OLED_SAVER && !playing) {
                     oui_draw_saver(&ovs);
                 }
             }
@@ -1437,6 +1586,17 @@ uint32_t oui_lcd_thread(uint32_t arg) {
         uint32_t val = msg[2];
         if (id == 0u) { oui_oled_power(0u); return 0u; }
         if (id < 2u || id > 6u) continue;
+
+        /* Same-rate internal stream restart (e.g. USB msg #3 recovery):
+         * count it silently in stream_cnt without waking a sleeping OLED
+         * or restarting the wake/I2C feedback loop! */
+        if (id == 4u && playing != 0u && val == rate) {
+            if (ovs.stream_cnt < 999u) ovs.stream_cnt++;
+            if (oled_st == OLED_ACTIVE && !ST->menu_open && !popup_on) {
+                oui_draw_theme(&ovs, playing, rate, vol_att);
+            }
+            continue;
+        }
 
         uint32_t woke = 0u;
         if (oled_st != OLED_ACTIVE) {

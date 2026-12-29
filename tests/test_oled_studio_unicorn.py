@@ -16,8 +16,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
 from unicorn.arm_const import (
-    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-    UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
+    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+    UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR,
 )
 
 ROOT     = Path(__file__).resolve().parent.parent
@@ -36,6 +36,7 @@ assert pack_img[3*4096 : 3*4096+4] == b"SPG2" and pack_img[15*4096 : 15*4096+4] 
 STUBS = {
     0x00e688: "fw_queue_init",
     0x016130: "fw_queue_recv",
+    0x016170: "fw_queue_send",
     0x017058: "fw_msleep",
     0x00fa40: "fw_oled_init",
     0x008938: "fw_oled_clear",
@@ -100,9 +101,11 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
     fields = init_st if init_st is not None else [3, 0, 1, 3, 1, 1, 0]
     struct.pack_into("<IB7B", st_bytes, 0, 0x4b533036, 1, *fields)
     st_bytes[0x10] = [0, 24, 40, 56][fields[0]]
-    st_bytes[0x11] = [0x20, 0x40, 0x60, 0x80][fields[3]]
+    st_bytes[0x11] = [0x40, 0x80, 0xc0, 0xf0][fields[3]]
     struct.pack_into("<H", st_bytes, 0x16, 12)  # CFG next_slot = 12
     mu.mem_write(0x20000360, bytes(st_bytes))
+    mu.mem_write(0x200002d0, struct.pack("<I", 0))             # OLED_I2C_ERR = 0
+    mu.mem_write(0x200002ec, struct.pack("<I", 0x2000cafe))    # I2C3_HANDLE (LPI2C3 Driver)
     mu.mem_write(0x20000306 + 1,  bytes([0x84]))
     mu.mem_write(0x20000306 + 7,  bytes([0x80]))
     mu.mem_write(0x20000306 + 10, bytes([0x00]))
@@ -127,6 +130,8 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
         gpio_q=list(gpio_script) if gpio_script else [],
         sleep_cnt=0,
         test_audio_samples={},
+        i2c_burst_calls=0, i2c_burst_bytes=0, i2c_byte_data_calls=0, i2c_cmd_calls=0,
+        max_burst_len=0, interpage_yields=0, oled_clear_calls=0, i2c_snaps={},
     )
 
     def rec_sp(extra=0):
@@ -162,11 +167,29 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
             rec_sp(40); ctx["i2s_stops"] += 1; ctx["i2s_running"] = False
             uc.mem_write(0x401b0030, struct.pack("<I", 0))
         elif fn == "fw_oled_clear":
-            rec_sp(24); ctx["gddram"] = [bytearray(128), bytearray(128)]; ctx["in_boot_splash"] = False
+            rec_sp(24); ctx["oled_clear_calls"] += 1; ctx["gddram"] = [bytearray(128), bytearray(128)]; ctx["in_boot_splash"] = False
+        elif fn == "fw_queue_send":
+            rec_sp(32)
+            assert r0 == 0x2000cafe and r1 == 3 and r3 == 0xffffffff, f"Unexpected fw_queue_send({hex(r0)},{r1},{hex(r2)},{hex(r3)})"
+            status, addr, reg, ptr, length = struct.unpack("<IIIII", uc.mem_read(r2, 20))
+            assert status == 0xcc and addr == 0x78 and reg == 0x40 and 1 <= length <= 16, f"Burst len {length} > 16!"
+            if length > ctx["max_burst_len"]: ctx["max_burst_len"] = length
+            data = uc.mem_read(ptr, length)
+            for b in data:
+                if ctx["col"] < 128:
+                    ctx["gddram"][ctx["page"]][ctx["col"]] = b
+                    ctx["col"] += 1
+                    if ctx["in_boot_splash"] and ctx["page"] == 1 and ctx["col"] == 128:
+                        ctx["splash_frames"].append(bytes(ctx["gddram"][0]) + bytes(ctx["gddram"][1]))
+            uc.mem_write(r2, struct.pack("<I", 0))  # req.status = 0 (OK)
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            ctx["i2c_burst_calls"] += 1
+            ctx["i2c_burst_bytes"] += length
         elif fn == "fw_oled_write_byte":
             rec_sp(24)
             b = r0 & 0xff
             if r1 == 0:
+                ctx["i2c_cmd_calls"] += 1
                 if ctx["expect_c"]: ctx["contrast"] = b; ctx["expect_c"] = False
                 elif b == 0x81: ctx["expect_c"] = True
                 elif b == 0xae: ctx["oled_on"] = 0
@@ -175,6 +198,7 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
                 elif (b & 0xf0) == 0x00: ctx["col"] = (ctx["col"] & 0xf0) | (b & 0x0f)
                 elif (b & 0xf0) == 0x10: ctx["col"] = (ctx["col"] & 0x0f) | ((b & 0x0f) << 4)
             else:
+                ctx["i2c_byte_data_calls"] += 1
                 if ctx["col"] < 128:
                     ctx["gddram"][ctx["page"]][ctx["col"]] = b
                     ctx["col"] += 1
@@ -204,7 +228,9 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
                 # Advance simulated 48 kHz DMA read pointer!
                 ctx["dma_rd_idx"] = (ctx["dma_rd_idx"] + r0 * 48) & 0x1fff
                 uc.mem_write(0x400e9020, struct.pack("<I", 0x20203b00 + ctx["dma_rd_idx"] * 8))
-            if not ctx["in_boot_splash"] and ctx["gpio_q"]:
+            if r0 == 1:
+                ctx["interpage_yields"] += 1
+            if not ctx["in_boot_splash"] and ctx["gpio_q"] and r0 >= 5:
                 ctx["sleep_cnt"] += 1
                 while ctx["gpio_q"] and ctx["gpio_q"][0][0] <= ctx["sleep_cnt"]:
                     _, action, arg = ctx["gpio_q"].pop(0)
@@ -248,7 +274,7 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
             if ctx["ev_idx"] < len(script_events):
                 ev = script_events[ctx["ev_idx"]]; ctx["ev_idx"] += 1
                 kind = ev[0]
-                while kind in ("cap", "set_flexio", "arm_gpio"):
+                while kind in ("cap", "set_flexio", "arm_gpio", "snap_i2c"):
                     if kind == "cap":
                         ctx["captures"].append((ev[1], ctx["oled_on"], ctx["contrast"],
                                                 bytes(ctx["gddram"][0]), bytes(ctx["gddram"][1])))
@@ -257,6 +283,8 @@ def run_session(qspi, script_events, init_st=None, corrupt_oui=None, flexio_acti
                     elif kind == "arm_gpio":
                         ctx["sleep_cnt"] = 0
                         ctx["gpio_q"] = list(ev[1])
+                    elif kind == "snap_i2c":
+                        ctx["i2c_snaps"][ev[1]] = (ctx["oled_on"], ctx["i2c_burst_calls"], ctx["i2c_cmd_calls"], ctx["i2c_burst_bytes"])
                     if ctx["ev_idx"] >= len(script_events):
                         uc.mem_write(r0, struct.pack("<IIII", 0, 0, 0, 0))
                         uc.reg_write(UC_ARM_REG_R0, 0)
@@ -312,13 +340,12 @@ for boot_i in range(13):
     slot = boot_i % 12
     ent_off = spg_off + ((16 + slot * 32) if slot < 7 else (256 + (slot - 7) * 32))
     first_pg, nfr = struct.unpack_from("<HB", pack_img, ent_off)
-    assert len(ctx["splash_frames"]) == nfr, f"Boot {boot_i} slot {slot}: got {len(ctx['splash_frames'])} != {nfr}"
-    for f in range(nfr):
-        exp = pack_img[spg_off + (first_pg + f) * 256 : spg_off + (first_pg + f + 1) * 256]
-        assert ctx["splash_frames"][f] == exp, f"Boot {boot_i} frame {f} mismatch!"
+    raw_frames = [pack_img[spg_off + (first_pg + f) * 256 : spg_off + (first_pg + f + 1) * 256] for f in range(nfr)]
+    exp_frames = [f for i, f in enumerate(raw_frames) if i == 0 or f != raw_frames[i - 1]]
+    assert ctx["splash_frames"] == exp_frames, f"Boot {boot_i} slot {slot}: splash frames mismatch ({len(ctx['splash_frames'])} vs {len(exp_frames)})!"
     assert len(ctx["nor_erases"]) == 0
     assert ctx["nor_progs"] == [(0x03c800 + boot_i, 1)]
-    tot_checked += nfr
+    tot_checked += len(exp_frames)
 print(f"[PASS] 1. 13 consecutive boots AUTO-rotated ALL 12 SPG2 splashes ({tot_checked}/{tot_checked} frames exact, 0 erases, peak_stack={pk}/1536 B)")
 
 # ============================================================================
@@ -399,13 +426,24 @@ script = [
     ("cap", "LIVE THM=DIAG (48k LCK TUB R1 BAL)"),
     # Verify host volume change to -28.0dB (56) keeps CAP-SAFE BAL=R2.0dB (L=60, R=56)!
     ("set_vol_shadow", 56),
-    # Sleep timeout (15s) -> enters CIN1 CN:WNG dim cinemagraph at contrast 0x12!
+    # Audio-Pure rule: while playing (48 kHz), sleep timeout (15s) MUST go straight to OLED_OFF (0 saver I2C)!
+    ("timeout", 16000),
+    ("snap_i2c", "playing_sleep_off"),
+    # Same-rate internal msg #4 restart while OLED_OFF MUST NOT wake OLED or emit I2C traffic!
+    ("msg", 4, 48000),
+    ("snap_i2c", "after_same_rate"),
+    # Genuine rate change (48k -> 96k) MUST wake OLED cleanly WITHOUT calling stock fw_oled_clear(1)!
+    ("msg", 4, 96000),
+    ("snap_i2c", "after_rate_change"),
+    # Stop playback (IDLE) -> after 15s sleep timeout, enters CIN1 CN:WNG dim cinemagraph at contrast 0x12!
+    ("msg", 2, 0),
     ("timeout", 16000),
     ("cap", "CIN1 SAVER CN:WNG (dim 0x12, f0)"),
     ("timeout", 85), ("timeout", 85), ("timeout", 85), ("timeout", 85),
     ("cap", "CIN1 SAVER CN:WNG (dim 0x12, f4)"),
     # Deep 2-min auto-off!
     ("timeout", 155000),
+    ("snap_i2c", "after_deep_off"),
 ]
 q_saved, ctx2, pk2 = run_session(base_qspi, script)
 # Verify THD=TUBE (C2=+6000=0x1770, C3=-1500=0xfa24) written to ES9038Q2M Reg 13 & 22..25!
@@ -423,11 +461,72 @@ sw_s = ctx2["test_audio_samples"]["sweep"]
 print("DMA debug:", {k:(int(np.abs(v[:,0]).max()), int(np.abs(v[:,1]).max())) for k,v in ctx2["test_audio_samples"].items()}); assert np.abs(lr_s[:, 0]).max() > 1000000 and np.abs(lr_s[:, 1]).max() == 0, "L/R ID left channel must be Left-only!"
 assert np.array_equal(s1_s[:, 0], s1_s[:, 1]) and np.abs(s1_s[:, 0]).max() > 1000000, "1kHz sine must be stereo L==R!"
 assert np.abs(sw_s[:, 0]).max() > 1000000, "Sweep must produce non-zero sine!"
-# Verify CIN1 dim contrast 0x12 + deep sleep panel OFF!
+# Verify Audio-Pure playback sleep (OLED_OFF), same-rate non-wake, zero fw_oled_clear on wake, IDLE CIN1 & 2-min deep off!
 cin_caps = [c for c in ctx2["captures"] if c[0].startswith("CIN1 SAVER")]
 assert len(cin_caps) == 2 and cin_caps[0][2] == 0x12 and cin_caps[0][3:] != cin_caps[1][3:]
-assert ctx2["oled_on"] == 0, "2-min deep sleep must turn OLED OFF!"
-print(f"[PASS] 2. Audio Lab (THD TUBE + Cap-Safe BAL R2.0dB), IEM Test (USB guard + 3 sine modes), 3-pg Diag, DIAG HUD & CIN1 verified! (peak_stack={pk2}/1536 B)")
+s_before = ctx2["i2c_snaps"]["playing_sleep_off"]
+s_after  = ctx2["i2c_snaps"]["after_same_rate"]
+s_wake   = ctx2["i2c_snaps"]["after_rate_change"]
+s_deep   = ctx2["i2c_snaps"]["after_deep_off"]
+assert s_before[0] == 0, "Audio-Pure: sleep while playing must go straight to OLED_OFF!"
+assert s_after == s_before, f"Same-rate msg #4 while sleeping MUST NOT wake OLED or touch I2C: {s_before} -> {s_after}"
+assert s_wake[0] == 1 and s_wake[1] > s_after[1], f"Rate change 48k->96k must wake OLED: {s_after} -> {s_wake}"
+assert ctx2["oled_clear_calls"] == 1, f"fw_oled_clear must run ONLY once at boot (never on wake!), got {ctx2['oled_clear_calls']}"
+assert s_deep[0] == 0, "2-min IDLE deep sleep must turn OLED OFF!"
+assert ctx2["i2c_burst_calls"] > 0 and ctx2["max_burst_len"] == 16 and ctx2["i2c_byte_data_calls"] == 0 and ctx2["interpage_yields"] > 0, \
+    f"Expected 16B LPI2C3 bursts + inter-page yields only, got burst={ctx2['i2c_burst_calls']} max_len={ctx2['max_burst_len']} single={ctx2['i2c_byte_data_calls']} yields={ctx2['interpage_yields']}"
+# Verify live partial dirty-column diff flushes for STARS & CASSET during 96 kHz playback
+# across normal (F_ROT=0), 180-deg RBIT-flipped (F_ROT=1), and anim_tick 255->0 wrap!
+def verify_partial_diff(thm_clicks, rot, n_ticks, max_avg_bytes, name):
+    ev = [
+        ("msg", 6, 0),  # enter menu [1] CAP
+        ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1),
+        ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1),  # [A] THM (default ICONS=1)
+    ] + [("msg", 6, 2)] * thm_clicks + [
+        ("msg", 6, 3),  # exit & save
+        ("timeout", 1300),  # popup ends
+        ("msg", 4, 96000),  # start 96 kHz playback -> full redraw at anim_tick=0
+        ("snap_i2c", "t0"),
+        ("cap", "f0"),
+    ] + [("timeout", 180)] * n_ticks + [
+        ("snap_i2c", "t1"),
+        ("cap", "diff_end"),
+        # Force full redraw at the EXACT same anim_tick (vol 65 -> 64) to verify 2048/2048 px identity!
+        ("set_vol_shadow", 65),
+        ("set_vol_shadow", 64),
+        ("cap", "full_end"),
+    ]
+    _, c, pk_d = run_session(base_qspi, ev, init_st=[3, 0, 1, 3, 1, 4, rot])  # F_SLP=4 (ALWAYS)
+    caps_map = {cap[0]: (cap[3], cap[4]) for cap in c["captures"]}
+    assert caps_map["diff_end"] != caps_map["f0"], f"{name} (rot={rot}) failed to animate during playback!"
+    assert caps_map["diff_end"] == caps_map["full_end"], f"{name} (rot={rot}) partial-diff GDDRAM mismatch vs full redraw!"
+    db = c["i2c_snaps"]["t1"][3] - c["i2c_snaps"]["t0"][3]
+    dc = c["i2c_snaps"]["t1"][1] - c["i2c_snaps"]["t0"][1]
+    dm = c["i2c_snaps"]["t1"][2] - c["i2c_snaps"]["t0"][2]
+    avg_b = db / n_ticks
+    avg_c = dc / n_ticks
+    assert 0 < avg_b < max_avg_bytes, f"{name} (rot={rot}) avg_bytes={avg_b:.1f} not < {max_avg_bytes}!"
+    assert avg_c < 4.0, f"{name} (rot={rot}) avg_bursts={avg_c:.2f} too high!"
+    return avg_b, avg_c, dm / n_ticks, pk_d
+
+st0_b, st0_c, st0_m, pk_st0 = verify_partial_diff(2, 0, 260, 24.0, "STARS")   # includes 255->0 wrap!
+st1_b, st1_c, st1_m, pk_st1 = verify_partial_diff(2, 1, 16,  24.0, "STARS")   # 180-deg RBIT flip!
+cs0_b, cs0_c, cs0_m, pk_cs0 = verify_partial_diff(1, 0, 13,  36.0, "CASSET")  # 3 revs + 1 (phase 1 != 0)
+cs1_b, cs1_c, cs1_m, pk_cs1 = verify_partial_diff(1, 1, 13,  36.0, "CASSET")  # 180-deg RBIT flip!
+# Verify CASSET emits 0 periodic I2C when paused (IDLE)!
+_, ctx_ci, _ = run_session(base_qspi, [
+    ("msg", 6, 0),
+    ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1),
+    ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1), ("msg", 6, 1),
+    ("msg", 6, 2), ("msg", 6, 3), ("timeout", 1300),
+    ("snap_i2c", "idle_c0"), ("timeout", 500), ("timeout", 500), ("snap_i2c", "idle_c1"),
+], init_st=[3, 0, 1, 3, 1, 4, 0])
+assert ctx_ci["i2c_snaps"]["idle_c1"] == ctx_ci["i2c_snaps"]["idle_c0"], "IDLE CASSET must emit 0 periodic I2C!"
+print(
+    f"[PASS] 2. Audio Lab, IEM Test, 3-pg Diag, playback OLED_OFF, 0 wake clears, IDLE CIN1 & partial-diff live themes verified!\n"
+    f"          STARS  (260 ticks incl 255->0 wrap, rot=0/1): {st0_b:.1f}/{st1_b:.1f} B/tick ({256.0/st0_b:.1f}x less!), {st0_c:.2f} bursts, {st0_m:.1f} cmds, 2048/2048 px exact (peak_stack={max(pk_st0,pk_st1)}/1536 B)\n"
+    f"          CASSET (13 ticks, rot=0/1):                   {cs0_b:.1f}/{cs1_b:.1f} B/tick ({256.0/cs0_b:.1f}x less!), {cs0_c:.2f} bursts, {cs0_m:.1f} cmds, 2048/2048 px exact (peak_stack={max(pk_cs0,pk_cs1)}/1536 B)"
+)
 
 # ============================================================================
 # SUITE 3: Cold Reboot OVS1 Recovery (THM=DIAG, SCR=CN:WNG, SPL=CATHED, THD=TUBE, BAL=R2.0dB!)
@@ -460,6 +559,130 @@ for mode in ("erase", "bitflip"):
     assert not cf["oui_entered"] and cf["fallback_entered"]
 print(f"[PASS] 5. Erased & 1-bit corrupted OUI1 cleanly rejected via FNV-1a -> Stage 6 fallback (peak_stack={pkf}/1536 B)")
 
+# ============================================================================
+# SUITE 6: Stage 1 v2.1 adjust_cb_v2.1 (0x0116b0), prebuf_cmp_stub_v2.1 (0x00abb4+0x00ae58)
+#          & SOF N=4000 exact sub-frame remainder carry (0x0115e0..0x0116a6)
+# ============================================================================
+s6_prev = open(str(BUILD / "ks01_stage6_preview.bin"), "rb").read()
+mu6 = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+mu6.mem_map(0x00000000, 0x00020000)
+mu6.mem_map(0x20000000, 0x00010000)
+mu6.mem_map(0x400e8000, 0x00004000)
+mu6.mem_write(0x00000000, s6_prev[:0x01b000])
+
+def run_adj_v21(rate, pbuf, is_dsd, active, fill_slots, rd_bytes=0x20203b00 + 0x1000):
+    ctx_a = 0x20004000
+    wr_bytes = (rd_bytes - 0x20203b00 + fill_slots * 8) & 0xffff
+    mu6.mem_write(ctx_a, b"\x00" * 0x40)
+    mu6.mem_write(ctx_a + 0x08, struct.pack("<I", rate))
+    mu6.mem_write(ctx_a + 0x30, struct.pack("<H", wr_bytes >> 2))
+    mu6.mem_write(ctx_a + 0x34, bytes([is_dsd, active]))
+    mu6.mem_write(0x20000371, bytes([pbuf]))
+    mu6.mem_write(0x400e9020, struct.pack("<I", rd_bytes))
+    mu6.reg_write(UC_ARM_REG_R0, ctx_a)
+    mu6.reg_write(UC_ARM_REG_R4, 0xdeadbeef)
+    mu6.reg_write(UC_ARM_REG_R5, 0xcafebabe)
+    mu6.reg_write(UC_ARM_REG_SP, 0x20008000)
+    mu6.reg_write(UC_ARM_REG_LR, RET_SENTINEL | 1)
+    mu6.emu_start(0x0116b0 | 1, RET_SENTINEL)
+    assert mu6.reg_read(UC_ARM_REG_R4) == 0xdeadbeef and mu6.reg_read(UC_ARM_REG_R5) == 0xcafebabe
+    r0 = mu6.reg_read(UC_ARM_REG_R0)
+    return r0 - 0x100000000 if r0 >= 0x80000000 else r0
+
+assert run_adj_v21(48000, 0xf0, 0, 0, 0) == 0
+assert run_adj_v21(48000, 0xf0, 0, 0, 8190) == 0
+adj_checks = 0
+for rate, pbuf, dsd, tgt, fast in [
+    (44100,  0xf0, 0, 1323, 12), (48000,  0xf0, 0, 1440, 12), (48000,  0xc0, 0, 1152, 12),
+    (88200,  0xf0, 0, 1411, 24), (96000,  0xf0, 0, 1536, 24), (96000,  0x40, 0,  768, 24),
+    (176400, 0xf0, 0, 1411, 48), (192000, 0xf0, 0, 1536, 48), (192000, 0x20, 0,  768, 48),
+    (352800, 0xf0, 0, 1411, 48), (384000, 0xf0, 0, 1536, 48), (768000, 0xf0, 0, 3072, 48),
+    (176400, 0xf0, 1,  705, 48), (352800, 0xf0, 1,  705, 48),
+    (88200,  0x80, 2, 1411, 24), (48000,  0x00, 0,  192, 12), (44100,  0x08, 0,  176, 12),
+]:
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt) == 0
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt + 16) == 0
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt - 16) == 0
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt + 17) == -2
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt + 64) == -2
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt + 65) == -fast
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt - 17) == +2
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt - 64) == +2
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt - 65) == +fast
+    assert run_adj_v21(rate, pbuf, dsd, 1, 8191) == +fast
+    assert run_adj_v21(rate, pbuf, dsd, 1, 6145) == +fast
+    assert run_adj_v21(rate, pbuf, dsd, 1, tgt, rd_bytes=0x20213af8) == 0
+    assert run_adj_v21(rate, pbuf, dsd, 1, 8191, rd_bytes=0x20213af8) == +fast
+    adj_checks += 13
+
+def run_pbuf_v21(cnt_after_inc, pkt_len, rate, pbuf):
+    sp = 0x20007000
+    mu6.mem_write(sp, b"\x00" * 0x300)
+    mu6.mem_write(sp + 0x3a, struct.pack("<H", pkt_len))
+    mu6.mem_write(sp + 0x270, struct.pack("<I", rate))
+    mu6.mem_write(sp + 0x29f, bytes([cnt_after_inc & 0xff]))
+    mu6.mem_write(0x20000371, bytes([pbuf]))
+    mu6.reg_write(UC_ARM_REG_R0, cnt_after_inc & 0xff)
+    mu6.reg_write(UC_ARM_REG_SP, sp)
+    mu6.reg_write(UC_ARM_REG_LR, RET_SENTINEL | 1)
+    mu6.emu_start(0x00abb4 | 1, RET_SENTINEL)
+    cpsr = mu6.reg_read(UC_ARM_REG_CPSR)
+    return (((cpsr >> 31) & 1) != ((cpsr >> 28) & 1)), mu6.mem_read(sp + 0x29f, 1)[0]
+
+for cnt in (1, 64, 240, 241):
+    assert run_pbuf_v21(cnt, 0, 44100, 0xf0) == (True, cnt - 1)
+for rate, pbuf, eff in [
+    (44100,  0xf0, 0xf0), (48000,  0xf0, 0xf0), (48000,  0xc0, 0xc0),
+    (88200,  0xf0, 0x80), (96000,  0xf0, 0x80), (96000,  0xc0, 0x80), (96000,  0x40, 0x40),
+    (176400, 0xf0, 0x40), (192000, 0xf0, 0x40), (192000, 0x80, 0x40), (192000, 0x20, 0x20),
+    (352800, 0xf0, 0x20), (384000, 0xf0, 0x20), (768000, 0xf0, 0x20),
+]:
+    assert run_pbuf_v21(eff - 1, 352, rate, pbuf) == (True,  eff - 1)
+    assert run_pbuf_v21(eff,     352, rate, pbuf) == (False, eff)
+
+# Emulate real SOF feedback accumulator (0x0115e0..0x0116a6) with N=4000 + exact sub-frame remainder carry!
+ep_ctx  = 0x20005000
+ep_ops  = 0x20005200
+aud_ctx = 0x20005300
+mu6.mem_write(ep_ctx,  b"\x00" * 0x160)
+mu6.mem_write(ep_ops,  b"\x00" * 0x50)
+mu6.mem_write(aud_ctx, b"\x00" * 0x40)
+# Point get_bytes_cb (ops+0x20) to tiny stub @ 0x0001fd00 returning r0 from [0x20005400]; adjust_cb = 0 (open-loop drift check)
+STUB_GETB = 0x0001fd00
+mu6.mem_write(STUB_GETB, bytes([0x45, 0xf2, 0x00, 0x40, 0xc2, 0xf2, 0x00, 0x00, 0x00, 0x68, 0x70, 0x47])) # movw/movt 0x20005400; ldr r0,[r0]; bx lr
+mu6.mem_write(ep_ops + 0x20, struct.pack("<I", STUB_GETB | 1))
+mu6.mem_write(ep_ops + 0x3c, struct.pack("<I", 0))
+mu6.mem_write(ep_ctx + 0xe4, struct.pack("<I", ep_ops))
+mu6.mem_write(ep_ctx + 0xf8, struct.pack("<I", aud_ctx))
+mu6.mem_write(ep_ctx + 0x12c, struct.pack("<I", 24000))  # steady-state (past first window)
+mu6.mem_write(ep_ctx + 0x13c, bytes([3]))                # shift=3 (8 B/frame stereo 32-bit)
+# Verify NO update at SOF 3999 (count=3998 -> 3999), and EXACT update at SOF 4000!
+# Simulate 20 windows of 47,999.2 Hz: 479,992 frames total across 10.0 s = 3,839,936 B (odd 4B half-frames per window!)
+win_bytes = [191996, 191996, 191996, 191996, 192000] * 4  # sum = 3,839,936 B = 479,992.00 frames exact
+reported_frames = 0
+for w_idx, wb in enumerate(win_bytes):
+    mu6.mem_write(ep_ctx + 0x118, struct.pack("<I", 0))
+    # Jump straight to SOF 3999 with pre-accumulated wb - 48, then verify SOF 3999 doesn't fire, then SOF 4000 fires!
+    cur_rem = struct.unpack("<I", mu6.mem_read(ep_ctx + 0x128, 4))[0]
+    mu6.mem_write(ep_ctx + 0x128, struct.pack("<I", cur_rem + wb - 96))
+    mu6.mem_write(ep_ctx + 0x132, struct.pack("<H", 3998))
+    mu6.mem_write(0x20005400, struct.pack("<I", 48))
+    for sof_step in (3999, 4000):
+        mu6.reg_write(UC_ARM_REG_R0, ep_ctx)
+        mu6.reg_write(UC_ARM_REG_SP, 0x20008000)
+        mu6.reg_write(UC_ARM_REG_LR, RET_SENTINEL | 1)
+        mu6.emu_start(0x0115e0 | 1, RET_SENTINEL)
+        fb = struct.unpack("<I", mu6.mem_read(ep_ctx + 0x118, 4))[0]
+        if sof_step == 3999:
+            assert fb == 0, f"Window {w_idx}: SOF 3999 must not fire feedback!"
+        else:
+            assert fb > 0, f"Window {w_idx}: SOF 4000 must fire feedback!"
+            fr = struct.unpack("<I", mu6.mem_read(ep_ctx + 0x12c, 4))[0]
+            reported_frames += fr
+assert reported_frames == sum(win_bytes) // 8 == 479992, f"Remainder carry drift: {reported_frames} != 479992!"
+assert struct.unpack("<I", mu6.mem_read(ep_ctx + 0x128, 4))[0] == 0
+print(f"[PASS] 6. Stage 1 v2.1 adjust_cb_v2.1 ({adj_checks} checks), prebuf_v2.1 (ZLP + <=37.5% clamp) & SOF N=4000 rem-carry (479,992/479,992 frames = 0.000 ppm drift) verified in Unicorn!")
+
 # Render REAL Unicorn SSD1306 capture sheet!
 caps = ctx2["captures"]
 scale = 4; pad_x = 290; row_h = 16 * scale + 12
@@ -480,4 +703,4 @@ for idx, (lbl, on, cval, p0, p1) in enumerate(caps):
 
 out_png = str(BUILD / "unicorn_studio_pro_capture.png")
 img.save(out_png)
-print(f"\nALL 5 CORTEX-M7 UNICORN OLED STUDIO PRO SUITES PASSED 100%! Saved: {out_png}")
+print(f"\nALL 6 CORTEX-M7 UNICORN SUITES (OLED STUDIO PRO + STAGE 1 v2) PASSED 100%! Saved: {out_png}")

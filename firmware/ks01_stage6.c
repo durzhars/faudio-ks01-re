@@ -128,7 +128,7 @@ static const ro_tbl_t RT = {
     .cap  = { 0u, 24u, 40u, 56u },
     .flt  = { 4u, 0u, 1u, 2u, 3u, 6u, 7u },
     .dpll = { 3u, 5u, 10u, 15u },
-    .buf  = { 0x20u, 0x40u, 0x60u, 0x80u },
+    .buf  = { 0x40u, 0x80u, 0xc0u, 0xf0u },
     .brt  = { 0x30u, 0x70u, 0xc0u, 0xffu },
     .maxv = { 3u, 6u, 3u, 3u, 3u, 4u, 1u },
     .slp  = { 5u, 15u, 30u, 60u, 0u },
@@ -140,7 +140,7 @@ static const char MENU_VALS[204] =
     "OFF   -12dB -20dB -28dB "
     "APOD  FSTLINSLWLIN" "FSTMINSLWMINHYBRIDBRICK "
     "LOW 3 MED 5 HI 10 MAX 15"
-    "4ms   8ms   12ms  16ms  "
+    "8ms   16ms  24ms  30ms  "
     "20%   44%   75%   100%  "
     "5s    15s   30s   60s   ALWAYS"
     "NORMALFLIP  "
@@ -262,7 +262,7 @@ __attribute__((section(".sec_b7"), noinline))
 static void cfg_boot_load(void) {
     uint32_t *dst = (uint32_t *)0x20000360u;
     dst[1] = 0x01000001u; /* ver=1, cap=0, flt=0, dpll=1 */
-    dst[2] = 0x00010103u; /* buf=3(16ms), brt=1(44%), slp=1(15s), rot=0 */
+    dst[2] = 0x00010103u; /* buf=3(30ms), brt=1(44%), slp=1(15s), rot=0 */
     dst[4] = 0u;
     dst[5] = 0u;
 
